@@ -51,7 +51,24 @@ from websockets.asyncio.server import serve, ServerConnection
 
 WS_HOST = os.environ.get("CHATROOM_HOST", "0.0.0.0")
 WS_PORT = int(os.environ.get("CHATROOM_PORT", "18811"))
-_TOKEN_FILE = Path.home() / ".local" / "share" / "aureon" / "l4_token"
+
+
+def _token_file_path() -> Path:
+    """令牌文件路径:优先环境变量,回退用户目录默认位置。
+
+    start.cmd / start-securedm.cmd 会设 SECUREDM_TOKEN_FILE / TOKEN_FILE 指定
+    独立实例的令牌;两个变量都支持,SECUREDM_TOKEN_FILE 优先。
+    """
+    for _env in ("SECUREDM_TOKEN_FILE", "TOKEN_FILE"):
+        _v = (os.environ.get(_env) or "").strip()
+        if _v:
+            return Path(_v).expanduser()
+    return Path.home() / ".local" / "share" / "aureon" / "l4_token"
+
+
+_TOKEN_FILE = _token_file_path()
+
+
 def _default_state_path() -> Path | None:
     """未设 CHATROOM_STATE 时也落盘,避免中继重启后后进房的人看不到早先消息。
     设 CHATROOM_STATE=0 / off / none 可显式关闭。"""

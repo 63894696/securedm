@@ -74,7 +74,22 @@ try:
     SECUREDM_MAX_UPLOAD_BYTES = int(os.environ.get("SECUREDM_MAX_UPLOAD_BYTES", str(10 * 1024 * 1024)))
 except ValueError:
     SECUREDM_MAX_UPLOAD_BYTES = 10 * 1024 * 1024
-_TOKEN_FILE = Path.home() / ".local" / "share" / "aureon" / "l4_token"
+
+
+def _token_file_path() -> Path:
+    """令牌文件路径:优先环境变量,回退用户目录默认位置。
+
+    start.cmd / start-securedm.cmd 会设 SECUREDM_TOKEN_FILE / TOKEN_FILE 指定
+    独立实例的令牌;两个变量都支持,SECUREDM_TOKEN_FILE 优先。
+    """
+    for _env in ("SECUREDM_TOKEN_FILE", "TOKEN_FILE"):
+        _v = (os.environ.get(_env) or "").strip()
+        if _v:
+            return Path(_v).expanduser()
+    return Path.home() / ".local" / "share" / "aureon" / "l4_token"
+
+
+_TOKEN_FILE = _token_file_path()
 _OPEN_API_CFG_PATH = Path.home() / ".local" / "share" / "aureon" / "securedm_open_api.json"
 _NOTIFY_CFG_PATH = Path.home() / ".local" / "share" / "aureon" / "securedm_notify.json"
 _NETWORK_CFG_PATH = Path.home() / ".local" / "share" / "aureon" / "securedm_network.json"

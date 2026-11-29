@@ -51,7 +51,23 @@ import voice_billing as vb  # noqa: E402
 
 WS_HOST = os.environ.get("WS_SIGNAL_HOST", "0.0.0.0")  # 0.0.0.0:手机经 LAN IP 可达;token 仍守门
 WS_PORT = int(os.environ.get("WS_SIGNAL_PORT", "18810"))
-_TOKEN_FILE = Path.home() / ".local" / "share" / "aureon" / "l4_token"
+
+
+def _token_file_path() -> Path:
+    """令牌文件路径:优先环境变量,回退用户目录默认位置。
+
+    start.cmd / start-securedm.cmd 会设 SECUREDM_TOKEN_FILE / TOKEN_FILE 指定
+    独立实例的令牌;两个变量都支持,SECUREDM_TOKEN_FILE 优先。
+    """
+    for _env in ("SECUREDM_TOKEN_FILE", "TOKEN_FILE"):
+        _v = (os.environ.get(_env) or "").strip()
+        if _v:
+            return Path(_v).expanduser()
+    return Path.home() / ".local" / "share" / "aureon" / "l4_token"
+
+
+_TOKEN_FILE = _token_file_path()
+
 try:
     _BILLING_TICK = max(15, int(os.environ.get("VOICE_BILLING_TICK_SEC", "60")))
 except ValueError:
