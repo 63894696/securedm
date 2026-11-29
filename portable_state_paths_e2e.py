@@ -7,8 +7,10 @@ paths that a normal launch hits, then asserts nothing landed in the user's real
   * simplex setup        -> <db_prefix>_agent.db / _chat.db      (plaintext SQLite)
   * db password          -> <db_prefix>.key + SQLCipher migration of those DBs
   * db unlock            -> wrong password rejected, real password reopens them
-  * 2FA unlock gate      -> <db_prefix>.totp(.enabled); password alone is rejected
-  * identity Ed25519     -> identity_ed25519.{key,pub,owner} beside the db prefix
+  * 2FA unlock gate      -> <db_prefix>.totp(.enabled); password alone is rejected,
+                            and disabling 2FA returns the gate to password-only
+  * identity Ed25519     -> identity_ed25519.{key,pub,owner} beside the db prefix;
+                            a pair owned by another instance must be refused
   * contact pubkeys      -> integrity_pubkeys.json beside the db prefix
   * integrity trust root -> $SECUREDM_INTEGRITY_TRUST_FILE
   * chatroom relay state -> $CHATROOM_STATE
@@ -296,6 +298,26 @@ def main() -> int:
                 str(ok_2fa.get("diagnosable") or ok_2fa.get("error") or ""),
             )
 
+            # 2c-3) negative: turning 2FA off drops the gate back to password-only
+            off = web.api_2fa_disable(good)
+            after_2fa = web.api_2fa_status()["output"]
+            res.add(
+                "api_2fa_disable removes TOTP files",
+                bool(off.get("ok"))
+                and not totp_secret_p.exists()
+                and not totp_enabled_p.exists()
+                and not after_2fa.get("totp_enabled"),
+                f"enabled={after_2fa.get('totp_enabled')} secret_exists={totp_secret_p.exists()}",
+            )
+            unlock_after_off = web.api_db_unlock("smoke-pass-1234")
+            rt3 = web._rt()
+            res.add(
+                "unlock back to password-only after 2FA off",
+                bool(unlock_after_off.get("ok"))
+                and bool(getattr(rt3, "_thread", None) and rt3._thread.is_alive()),
+                str(unlock_after_off.get("error") or unlock_after_off.get("diagnosable") or ""),
+            )
+
         # 2c) per-identity Ed25519 keys (signing root, isolated by db_prefix)
         import simplex_integrity as si  # noqa: PLC0415
 
@@ -331,6 +353,27 @@ def main() -> int:
             "contact pubkeys store in temp",
             pubkeys_p.is_file() and pubkeys_p.parent == db_prefix.parent and "4242" in loaded.get("contacts", {}),
             str(pubkeys_p),
+        )
+
+        # 2e) negative: a key pair owned by another instance must never be reused
+        own_fingerprint = si._identity_fingerprint(rt_i)
+        owner_p.write_text(str(db_prefix) + "-other-instance", encoding="utf-8")
+        refusal = ""
+        try:
+            si._load_or_create_identity(rt_i)
+        except RuntimeError as exc:
+            refusal = str(exc)
+        finally:
+            owner_p.write_text(owner, encoding="utf-8")
+        res.add(
+            "identity key refuses foreign owner",
+            "属主不符" in refusal,
+            refusal.splitlines()[0][:90] if refusal else "loaded without error",
+        )
+        res.add(
+            "identity key usable again after owner restored",
+            si._identity_fingerprint(rt_i) == own_fingerprint,
+            own_fingerprint,
         )
 
         # 3) integrity trust root
@@ -399,8 +442,6 @@ def main() -> int:
         db_prefix.parent / "identity_ed25519.pub",
         db_prefix.parent / "identity_ed25519.owner",
         db_prefix.parent / "integrity_pubkeys.json",
-        db_prefix.parent / (db_prefix.name + ".totp"),
-        db_prefix.parent / (db_prefix.name + ".totp.enabled"),
         Path(env["SECUREDM_INTEGRITY_TRUST_FILE"]),
         Path(env["CHATROOM_STATE"]),
         Path(env["VOICE_BILLING_PATH"]),
