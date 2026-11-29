@@ -12,8 +12,11 @@ paths that a normal launch hits, then asserts nothing landed in the user's real
   * identity Ed25519     -> identity_ed25519.{key,pub,owner} beside the db prefix;
                             a pair owned by another instance must be refused
   * contact pubkeys      -> integrity_pubkeys.json beside the db prefix
+  * settings files       -> open_api.json, group_agent.key, seats, seat secrets,
+                            room policy, tasks, pack_exports/*.zip, download_dir.txt
   * two instances        -> separate DBs, identity keys, owner files and trust
                             roots, each in its own SECUREDM_DATA_DIR
+  * CHATROOM_STATE=0     -> relay persistence switched off (negative case)
   * integrity trust root -> $SECUREDM_INTEGRITY_TRUST_FILE
   * chatroom relay state -> $CHATROOM_STATE
   * voice billing ledger -> $VOICE_BILLING_PATH + $VOICE_BILLING_AUDIT
@@ -195,12 +198,63 @@ def _worker(pkg: Path, data: Path, instance: str, out: Path) -> int:
     return 0
 
 
+def _clean_child_env() -> dict[str, str]:
+    """Environment for a child instance: drop anything this process derived."""
+    drop = ("SECUREDM_", "VOICE_", "CHATROOM_", "DM_", "SIMPLEX_", "PYTHON")
+    env = {k: v for k, v in os.environ.items() if not k.startswith(drop) and k != "TOKEN_FILE"}
+    env["PYTHONNOUSERSITE"] = "1"
+    return env
+
+
+def _state_off(pkg: Path, data: Path, out: Path) -> int:
+    """CHATROOM_STATE=0 means the relay must not persist rooms at all."""
+    env, _db_prefix = _prepare_data_dir(pkg, data, "offprobe")
+    env["CHATROOM_STATE"] = "0"
+    os.environ.update(env)
+    for p in (str(pkg), str(pkg / "vendor")):
+        if p not in sys.path:
+            sys.path.insert(0, p)
+    import chatroom_relay as cr  # noqa: PLC0415
+
+    room = cr.Room("off-room")
+    room.seq = 1
+    room.history = [{"seq": 1, "ts": time.time(), "user_id": "u1", "kind": "text", "text": "hi"}]
+    cr._ROOMS[room.room_id] = room
+    cr._save_state()
+    out.write_text(
+        json.dumps({"state_file": str(cr._STATE_FILE) if cr._STATE_FILE else None}),
+        encoding="utf-8",
+    )
+    return 0
+
+
+def _state_off_case(pkg: Path, tmp: Path, res: Results) -> None:
+    root = tmp / "off"
+    root.mkdir(parents=True, exist_ok=True)
+    out = root / "state_off.json"
+    run = subprocess.run(
+        [sys.executable, str(Path(__file__).resolve()), "--state-off", str(root / "data"), str(out)],
+        env=_clean_child_env(),
+        capture_output=True,
+        text=True,
+        encoding="mbcs",
+        errors="replace",
+        timeout=180,
+    )
+    info = json.loads(out.read_text(encoding="utf-8")) if out.is_file() else {}
+    written = sorted(p.name for p in (root / "data").glob("chatroom_state*.json"))
+    res.add(
+        "CHATROOM_STATE=0 disables relay persistence",
+        run.returncode == 0 and info.get("state_file") is None and not written,
+        f"state_file={info.get('state_file')} written={written}" if run.returncode == 0 else (run.stderr or "")[-160:],
+    )
+
+
 def _dual_instance(pkg: Path, tmp: Path, res: Results) -> None:
     """Two instances, two processes, two data dirs: nothing may be shared."""
     root = tmp / "dual"
     root.mkdir(parents=True, exist_ok=True)
-    drop = ("SECUREDM_", "VOICE_", "CHATROOM_", "DM_", "SIMPLEX_", "PYTHON")
-    child_env = {k: v for k, v in os.environ.items() if not k.startswith(drop) and k != "TOKEN_FILE"}
+    child_env = _clean_child_env()
     info: dict[str, dict] = {}
     for label, inst in (("a", "alpha"), ("b", "bravo")):
         out = root / f"{label}.json"
@@ -301,6 +355,11 @@ def main() -> int:
             sys.exit("usage: --worker <data_dir> <instance> <out.json>")
         pkg = Path(sys.executable).resolve().parents[2]
         return _worker(pkg, Path(sys.argv[2]), sys.argv[3], Path(sys.argv[4]))
+    if sys.argv[1:2] == ["--state-off"]:
+        if len(sys.argv) != 4:
+            sys.exit("usage: --state-off <data_dir> <out.json>")
+        pkg = Path(sys.executable).resolve().parents[2]
+        return _state_off(pkg, Path(sys.argv[2]), Path(sys.argv[3]))
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--package", default=str(DEFAULT_PACKAGE))
     ap.add_argument("--keep", action="store_true", help="keep the temp data dir")
@@ -547,6 +606,65 @@ def main() -> int:
             str(want_ledger),
         )
         res.add("billing audit appended in temp", len(audit_lines) >= 1, f"{len(audit_lines)} line(s)")
+
+        # 6) remaining settings files: open api, group agent key, seats/secrets/policy/tasks
+        import securedm_collab_bus as collab  # noqa: PLC0415
+
+        def wrote(key: str, result: dict | None = None) -> tuple[bool, str]:
+            p = Path(env[key])
+            ok = bool(result.get("ok")) if result is not None else True
+            return ok and p.is_file() and str(p).startswith(str(data)), str(p)
+
+        oa = web.api_open_api_settings_set(enabled=True, preferred_port=18899)
+        ok, detail = wrote("SECUREDM_OPEN_API_FILE", oa)
+        res.add("open api settings file", ok, detail)
+
+        gident = web._group_agent_identity()
+        ok, detail = wrote("SECUREDM_GROUP_AGENT_KEY_FILE")
+        res.add("group agent key file", ok and bool(gident.user_id), detail)
+
+        seat = web.api_collab_set({"action": "seat_upsert", "seat_id": "smoke-seat", "name": "smoke", "kind": "agent"})
+        ok, detail = wrote("SECUREDM_SEATS_FILE", seat)
+        res.add("seats file", ok, detail)
+
+        sec = collab.save_seat_secrets({"smoke-seat": "smoke-not-a-real-key"})
+        ok, detail = wrote("SECUREDM_SEAT_SECRETS_FILE", sec)
+        res.add("seat secrets file", ok, detail)
+
+        pol = web.api_collab_set({"action": "mention_policy", "room": "smoke", "allow_agent_mention_agent": True})
+        ok, detail = wrote("SECUREDM_ROOM_POLICY_FILE", pol)
+        res.add("room policy file", ok, detail)
+
+        task = web.api_collab_set({"action": "task_upsert", "task_id": "smoke-task", "title": "smoke", "room": "smoke"})
+        ok, detail = wrote("SECUREDM_TASKS_FILE", task)
+        res.add("tasks file", ok, detail)
+
+        # 7) pack export -> SECUREDM_PACK_EXPORTS_DIR, download dir -> download_dir.txt
+        export = collab.export_pack_zip()
+        exports_dir = Path(env["SECUREDM_PACK_EXPORTS_DIR"])
+        zips = sorted(exports_dir.glob("*.zip")) if exports_dir.is_dir() else []
+        res.add(
+            "pack export zip in temp",
+            bool(export.get("ok"))
+            and bool(zips)
+            and all(str(p).startswith(str(data)) for p in zips)
+            and all(p.stat().st_size > 0 for p in zips),
+            str((export.get("output") or {}).get("zip_path") or export.get("error") or "no zip"),
+        )
+
+        want_dl = data / "downloads"
+        setdl = web.api_set_download_dir(str(want_dl))
+        dl_txt = db_prefix.parent / "download_dir.txt"
+        effective = (web.api_get_download_dir().get("output") or {}).get("effective")
+        res.add(
+            "download dir override in temp",
+            bool(setdl.get("ok"))
+            and dl_txt.is_file()
+            and dl_txt.read_text(encoding="utf-8").strip() == str(want_dl)
+            and str(dl_txt).startswith(str(data)),
+            str(dl_txt),
+        )
+        res.add("download dir effective == override", effective == str(want_dl), str(effective))
     finally:
         try:
             if web is not None:
@@ -555,6 +673,9 @@ def main() -> int:
                     rt.shutdown()
         except Exception as exc:  # noqa: BLE001
             print(f"[warn] runtime shutdown: {exc!r}")
+
+    # negative: CHATROOM_STATE=0 must switch relay persistence off (own process)
+    _state_off_case(pkg, tmp, res)
 
     # two instances side by side: separate DBs, identity keys, owners, trust roots
     _dual_instance(pkg, tmp, res)
@@ -571,6 +692,13 @@ def main() -> int:
         db_prefix.parent / "identity_ed25519.pub",
         db_prefix.parent / "identity_ed25519.owner",
         db_prefix.parent / "integrity_pubkeys.json",
+        db_prefix.parent / "download_dir.txt",
+        Path(env["SECUREDM_OPEN_API_FILE"]),
+        Path(env["SECUREDM_GROUP_AGENT_KEY_FILE"]),
+        Path(env["SECUREDM_SEATS_FILE"]),
+        Path(env["SECUREDM_SEAT_SECRETS_FILE"]),
+        Path(env["SECUREDM_ROOM_POLICY_FILE"]),
+        Path(env["SECUREDM_TASKS_FILE"]),
         Path(env["SECUREDM_INTEGRITY_TRUST_FILE"]),
         Path(env["CHATROOM_STATE"]),
         Path(env["VOICE_BILLING_PATH"]),

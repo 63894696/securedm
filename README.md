@@ -89,8 +89,8 @@ python -m pytest tests/test_state_file_path.py       # 五处配置路径：环�
 
 便携包状态落点冒烟（用包内 embed Python 在临时目录真跑 setup、设口令/SQLCipher 迁移、
 口令解锁与 2FA 解锁（含关闭后回退）、身份 Ed25519 密钥（含属主不符拒绝）、对方公钥库、
-信任根、中继状态、语音账本，外加双实例互不串库/串钥/串信任根，
-再断言用户目录零改动）：
+信任根、中继状态（含 `CHATROOM_STATE=0` 关闭负例）、语音账本、各类设置文件与包导出、
+下载目录覆盖，外加双实例互不串库/串钥/串信任根，再断言用户目录零改动）：
 
 ```bash
 python portable_state_paths_e2e.py            # 默认 dist/securedm-win
