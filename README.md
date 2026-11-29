@@ -88,7 +88,8 @@ python -m pytest tests/test_state_file_path.py       # 五处配置路径：环�
 另有 SimpleX 工具面单测（`python -m pytest test_simplex_*.py`，需要 `simplex_chat` 可选导入）。
 
 便携包状态落点冒烟（用包内 embed Python 在临时目录真跑 setup、设口令/SQLCipher 迁移、
-口令解锁与 2FA 解锁（含关闭后回退）、身份 Ed25519 密钥（含属主不符拒绝）、对方公钥库、
+口令解锁与 2FA 解锁（含关闭后回退）、口令变更（含未 rekey 的已知缺口）、
+身份 Ed25519 密钥（含属主不符拒绝）、对方公钥库、simplex_files 收件目录、
 信任根、中继状态（含 `CHATROOM_STATE=0` 关闭负例）、语音账本、各类设置文件与包导出、
 下载目录覆盖，外加双实例互不串库/串钥/串信任根，再断言用户目录零改动）：
 

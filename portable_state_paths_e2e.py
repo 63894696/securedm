@@ -14,6 +14,8 @@ paths that a normal launch hits, then asserts nothing landed in the user's real
   * contact pubkeys      -> integrity_pubkeys.json beside the db prefix
   * settings files       -> open_api.json, group_agent.key, seats, seat secrets,
                             room policy, tasks, pack_exports/*.zip, download_dir.txt
+  * simplex_files         -> simplex_files_root/{downloads,tmp} created at runtime boot
+  * password change       -> key file rewritten; old password rejected (no rekey yet)
   * two instances        -> separate DBs, identity keys, owner files and trust
                             roots, each in its own SECUREDM_DATA_DIR; a password
                             on alpha leaves bravo plaintext and its key useless
@@ -205,6 +207,53 @@ def _password_section(web, db_prefix: Path, dbs: list[Path], res: Results) -> No
         bool(unlock_after_off.get("ok"))
         and bool(getattr(rt3, "_thread", None) and rt3._thread.is_alive()),
         str(unlock_after_off.get("error") or unlock_after_off.get("diagnosable") or ""),
+    )
+
+    # password change: key file rewritten in place; the DBs are NOT rekeyed (known gap)
+    old_key_hex = key_hex
+    wrong_old = web.api_db_change_password("not-the-old-one", "smoke-pass-5678")
+    res.add(
+        "db_change_password rejects wrong old password",
+        not wrong_old.get("ok") and wrong_old.get("error") == "旧口令错误",
+        str(wrong_old.get("error")),
+    )
+    short_new = web.api_db_change_password("smoke-pass-1234", "abc")
+    res.add(
+        "db_change_password rejects short new password",
+        not short_new.get("ok") and short_new.get("error") == "新口令太短",
+        str(short_new.get("error")),
+    )
+    changed = web.api_db_change_password("smoke-pass-1234", "smoke-pass-5678")
+    new_salt, new_key_hex = (
+        key_file.read_text(encoding="utf-8").strip().split(":") if key_file.is_file() else ("", "")
+    )
+    res.add(
+        "db_change_password rewrites key file in temp",
+        bool(changed.get("ok")) and new_key_hex and new_key_hex != old_key_hex,
+        f"{new_key_hex[:8]}… vs old {old_key_hex[:8]}…",
+    )
+    derived = (
+        hashlib.scrypt(b"smoke-pass-5678", salt=bytes.fromhex(new_salt), n=16384, r=8, p=1, dklen=32).hex()
+        if new_salt
+        else ""
+    )
+    res.add(
+        "new password derives the stored key",
+        bool(derived) and derived == new_key_hex,
+        "scrypt(new) == key file" if derived == new_key_hex else "mismatch",
+    )
+    stale = web.api_db_unlock("smoke-pass-1234")
+    res.add(
+        "old password rejected after change",
+        not stale.get("ok") and stale.get("error") == "口令错误",
+        str(stale.get("error")),
+    )
+    old_opens, _ = _sqlcipher_reads(dbs[0], old_key_hex) if dbs else (False, "")
+    new_opens, _ = _sqlcipher_reads(dbs[0], new_key_hex) if dbs and new_key_hex else (False, "")
+    res.add(
+        "password change does not rekey the DBs (known gap)",
+        old_opens and not new_opens,
+        f"old_key_opens={old_opens} new_key_opens={new_opens}",
     )
 
 
@@ -769,6 +818,20 @@ def main() -> int:
             str(dl_txt),
         )
         res.add("download dir effective == override", effective == str(want_dl), str(effective))
+
+        # the real file-receipt path: runtime boot creates the libsimplex folders
+        files_root = db_prefix.parent / "simplex_files_root"
+        rt_dl = files_root / "downloads"
+        res.add(
+            "simplex_files downloads+tmp created beside db prefix",
+            rt_dl.is_dir() and (files_root / "tmp").is_dir(),
+            str(rt_dl),
+        )
+        res.add(
+            "runtime download dir is simplex_files/downloads",
+            getattr(web._rt(), "_file_download_dir", "") == str(rt_dl),
+            str(getattr(web._rt(), "_file_download_dir", "")),
+        )
     finally:
         try:
             if web is not None:
