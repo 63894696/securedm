@@ -267,13 +267,18 @@ if ($dirty.Count -gt 0) {
 
 $Zip = Join-Path $Root "dist\securedm-win.zip"
 if (Test-Path $Zip) { Remove-Item -Force $Zip }
-$tar = Get-Command tar -ErrorAction SilentlyContinue
-if ($tar) {
+# 必须用 Windows 自带 bsdtar：PATH 里的 Git Bash tar 是 GNU tar，会把 "D:\\..."
+# 当成远程主机（tar: Cannot connect to D: resolve failed），zip 静默缺包。
+$tar = Join-Path $env:SystemRoot "System32\tar.exe"
+if (Test-Path $tar) {
     Push-Location (Split-Path $Out)
-    & tar -a -c -f $Zip (Split-Path $Out -Leaf)
+    & $tar -a -c -f $Zip (Split-Path $Out -Leaf)
+    $tarExit = $LASTEXITCODE
     Pop-Location
+    if ($tarExit -ne 0 -or -not (Test-Path $Zip)) { throw "zip failed (tar exit $tarExit)" }
 } else {
     Compress-Archive -Path $Out -DestinationPath $Zip -Force
+    if (-not (Test-Path $Zip)) { throw "zip failed" }
 }
 
 # NSIS installer (desktop + Start Menu shortcut → securedm-shell.exe)

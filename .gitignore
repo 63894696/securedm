@@ -24,3 +24,6 @@ build/
 *.exe
 *.msi
 *.zip
+
+# e2e 运行产物（run_baseline.py 等写入）
+e2e/out/
