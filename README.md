@@ -73,9 +73,13 @@ cargo run
 ## 测试
 
 ```bash
-python -m unittest test_securedm_2fa
-python -m unittest tests.test_securedm_collab_bus
+python -m unittest test_securedm_2fa           # 19 项，TOTP / 2FA
+python -m pytest tests/test_securedm_collab_bus.py   # 席位 / @ / Pack
 ```
+
+若本机全局安装的 pytest 插件与 pytest 版本冲突，先设 `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1`。
+当前 `test_seat_endpoint_binding` 仍是失败状态（模型别名归一化 `deepseek` → `deepseek-chat`，
+与断言不一致），在拆分前的原仓库中同样失败，未随本次拆分修改。
 
 群聊 E2E 需要先构建 `crypto_conduit`（`cargo build --release`，产物 `crypto_conduit.dll`/`.so`）。
 
