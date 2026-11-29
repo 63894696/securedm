@@ -15,11 +15,13 @@ paths that a normal launch hits, then asserts nothing landed in the user's real
   * settings files       -> open_api.json, group_agent.key, seats, seat secrets,
                             room policy, tasks, pack_exports/*.zip, download_dir.txt
   * two instances        -> separate DBs, identity keys, owner files and trust
-                            roots, each in its own SECUREDM_DATA_DIR
+                            roots, each in its own SECUREDM_DATA_DIR; a password
+                            on alpha leaves bravo plaintext and its key useless
   * CHATROOM_STATE=0     -> relay persistence switched off (negative case)
   * integrity trust root -> $SECUREDM_INTEGRITY_TRUST_FILE
   * chatroom relay state -> $CHATROOM_STATE
-  * voice billing ledger -> $VOICE_BILLING_PATH + $VOICE_BILLING_AUDIT
+  * voice billing ledger -> $VOICE_BILLING_PATH + $VOICE_BILLING_AUDIT, plus
+                            consume/redeem/expired-code/expired-balance semantics
 
 Usage (any Python; it switches to the package's own interpreter):
     python portable_state_paths_e2e.py                 # package = dist/securedm-win
@@ -159,8 +161,12 @@ def _prepare_data_dir(pkg: Path, data: Path, instance: str) -> tuple[dict[str, s
     return env, db_prefix
 
 
-def _worker(pkg: Path, data: Path, instance: str, out: Path) -> int:
-    """One isolated instance in its own process: profile, identity keys, trust root."""
+def _worker(pkg: Path, data: Path, instance: str, out: Path, password: str = "-") -> int:
+    """One isolated instance in its own process: profile, identity keys, trust root.
+
+    password="-" leaves the DBs plaintext; anything else sets the chat-history
+    password (and therefore migrates) in that instance only.
+    """
     env, db_prefix = _prepare_data_dir(pkg, data, instance)
     os.environ.update(env)
     for p in (str(pkg), str(pkg / "vendor")):
@@ -190,7 +196,24 @@ def _worker(pkg: Path, data: Path, instance: str, out: Path) -> int:
             "owner": si._identity_owner_path(rt).read_text(encoding="utf-8").strip(),
             "trust_file": str(si._TRUST_FILE),
             "trust": si._load_trust(),
+            "plain_readable": {p.name: _sqlite_plain_reads(p) for p in dbs},
+            "key_file": None,
+            "key_sha": None,
+            "migrated": [],
         }
+        if password and password != "-":
+            pw = web.api_db_set_password(password)
+            key_file = Path(str(db_prefix) + ".key")
+            payload["key_file"] = str(key_file) if key_file.is_file() else None
+            payload["key_sha"] = (
+                hashlib.sha256(key_file.read_bytes()).hexdigest()[:16] if key_file.is_file() else None
+            )
+            payload["migrated"] = (pw.get("output") or {}).get("migrated") or []
+            payload["password_ok"] = bool(pw.get("ok"))
+            payload["plain_readable"] = {p.name: _sqlite_plain_reads(p) for p in dbs}
+            payload["key_hex"] = (
+                key_file.read_text(encoding="utf-8").strip().split(":")[-1] if key_file.is_file() else ""
+            )
     finally:
         if getattr(rt, "_thread", None) and rt._thread.is_alive():
             rt.shutdown()
@@ -256,10 +279,12 @@ def _dual_instance(pkg: Path, tmp: Path, res: Results) -> None:
     root.mkdir(parents=True, exist_ok=True)
     child_env = _clean_child_env()
     info: dict[str, dict] = {}
-    for label, inst in (("a", "alpha"), ("b", "bravo")):
+    # alpha gets a chat-history password, bravo must stay plaintext and unaffected
+    plan = (("a", "alpha", "alpha-pass-1234"), ("b", "bravo", "-"))
+    for label, inst, password in plan:
         out = root / f"{label}.json"
         run = subprocess.run(
-            [sys.executable, str(Path(__file__).resolve()), "--worker", str(root / label), inst, str(out)],
+            [sys.executable, str(Path(__file__).resolve()), "--worker", str(root / label), inst, str(out), password],
             env=child_env,
             capture_output=True,
             text=True,
@@ -314,6 +339,30 @@ def _dual_instance(pkg: Path, tmp: Path, res: Results) -> None:
         and list(a["trust"]["contacts"]) == ["4242"],
         f"{a['trust_file']} vs {b['trust_file']}",
     )
+    # cross-assertion: password on alpha only -> alpha encrypted, bravo still plaintext
+    res.add(
+        "dual instance: only alpha has a db key",
+        bool(a.get("key_file")) and a.get("key_sha") and not b.get("key_file"),
+        f"alpha key={a.get('key_sha')} bravo key={b.get('key_file')}",
+    )
+    res.add(
+        "dual instance: alpha DBs encrypted, bravo DBs plaintext",
+        bool(a.get("password_ok"))
+        and len(a.get("migrated") or []) >= 2
+        and not any(a.get("plain_readable", {}).values())
+        and all(b.get("plain_readable", {}).values()),
+        f"alpha plain={a.get('plain_readable')} bravo plain={b.get('plain_readable')}",
+    )
+    alpha_key = str(a.get("key_hex") or "")
+    bravo_dbs = [Path(b["db_prefix"]).parent / name for name in b.get("db_files", [])]
+    if alpha_key and bravo_dbs:
+        opened, detail = _sqlcipher_reads(bravo_dbs[0], alpha_key)
+        res.add(
+            "dual instance: alpha key cannot open bravo DB",
+            not opened,
+            detail,
+        )
+
     cross = [p.name for p in (root / "a").rglob("*") if "bravo" in p.name]
     cross += [p.name for p in (root / "b").rglob("*") if "alpha" in p.name]
     res.add("dual instance: no cross-instance files", not cross, str(cross) if cross else "clean")
@@ -351,10 +400,16 @@ def _sqlcipher_reads(db: Path, key_hex: str) -> tuple[bool, str]:
 
 def main() -> int:
     if sys.argv[1:2] == ["--worker"]:
-        if len(sys.argv) != 5:
-            sys.exit("usage: --worker <data_dir> <instance> <out.json>")
+        if len(sys.argv) not in (5, 6):
+            sys.exit("usage: --worker <data_dir> <instance> <out.json> [password|-]")
         pkg = Path(sys.executable).resolve().parents[2]
-        return _worker(pkg, Path(sys.argv[2]), sys.argv[3], Path(sys.argv[4]))
+        return _worker(
+            pkg,
+            Path(sys.argv[2]),
+            sys.argv[3],
+            Path(sys.argv[4]),
+            sys.argv[5] if len(sys.argv) == 6 else "-",
+        )
     if sys.argv[1:2] == ["--state-off"]:
         if len(sys.argv) != 4:
             sys.exit("usage: --state-off <data_dir> <out.json>")
@@ -606,6 +661,70 @@ def main() -> int:
             str(want_ledger),
         )
         res.add("billing audit appended in temp", len(audit_lines) >= 1, f"{len(audit_lines)} line(s)")
+
+        # 5b) billing semantics: consume, redeem, expired code, expired balance
+        acct = "smoke-consume"
+        vb.grant_seconds(acct, 120, note="smoke-consume")
+        before = vb.plan_snapshot(acct)
+        still_ok, snap = vb.consume(acct, 60, room="smoke")
+        res.add(
+            "billing consume deducts 60s",
+            bool(still_ok) and snap.get("remaining_sec") == before["remaining_sec"] - 60,
+            f"{before['remaining_sec']} -> {snap.get('remaining_sec')}",
+        )
+        drained, snap_empty = vb.consume(acct, 10 ** 6, room="smoke")
+        res.add(
+            "billing consume reports depletion",
+            not drained
+            and snap_empty.get("remaining_sec") == 0
+            and snap_empty.get("reason") == "voice_quota_exhausted",
+            f"remaining={snap_empty.get('remaining_sec')} reason={snap_empty.get('reason')}",
+        )
+
+        codes = vb.mint_codes(10, 1, note="smoke-mint")
+        redeemed, snap_r = vb.redeem("smoke-redeem", codes[0]) if codes else (False, {})
+        res.add(
+            "billing redeem adds 600s",
+            bool(redeemed) and snap_r.get("redeemed_sec") == 600 and int(snap_r.get("balance_sec") or 0) >= 600,
+            f"codes={len(codes)} redeemed={snap_r.get('redeemed_sec')} balance={snap_r.get('balance_sec')}",
+        )
+        reused, reuse_info = vb.redeem("smoke-redeem", codes[0]) if codes else (False, {})
+        res.add(
+            "billing redeem rejects reused code",
+            not reused and reuse_info.get("error") == "code_used",
+            str(reuse_info.get("error")),
+        )
+
+        expired_codes = vb.mint_codes(5, 1, note="smoke-expire", days=1)
+        ledger = json.loads(want_ledger.read_text(encoding="utf-8"))
+        ledger["codes"][expired_codes[0]]["expires_at"] = time.time() - 5
+        want_ledger.write_text(json.dumps(ledger, ensure_ascii=False, indent=2), encoding="utf-8")
+        exp_ok, exp_info = vb.redeem("smoke-redeem", expired_codes[0])
+        res.add(
+            "billing redeem rejects expired code",
+            not exp_ok and exp_info.get("error") == "code_expired",
+            str(exp_info.get("error")),
+        )
+
+        acct_exp = "smoke-expired-balance"
+        vb.grant_seconds(acct_exp, 600, note="smoke-grant")
+        ledger = json.loads(want_ledger.read_text(encoding="utf-8"))
+        ledger["accounts"][acct_exp]["balance_expires_at"] = time.time() - 60
+        want_ledger.write_text(json.dumps(ledger, ensure_ascii=False, indent=2), encoding="utf-8")
+        snap_exp = vb.plan_snapshot(acct_exp)
+        vb.consume(acct_exp, 30, room="smoke")
+        raw_after = (json.loads(want_ledger.read_text(encoding="utf-8"))["accounts"][acct_exp] or {}).get("balance_sec")
+        res.add(
+            "billing expired balance not counted or charged",
+            snap_exp.get("balance_sec") == 0 and snap_exp.get("balance_raw_sec") == 600 and raw_after == 600,
+            f"effective={snap_exp.get('balance_sec')} raw={snap_exp.get('balance_raw_sec')} raw_after_consume={raw_after}",
+        )
+        events = {
+            json.loads(line)["event"]
+            for line in want_audit.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        }
+        res.add("billing audit records grant/consume/redeem", {"grant", "consume", "redeem"} <= events, str(sorted(events)))
 
         # 6) remaining settings files: open api, group agent key, seats/secrets/policy/tasks
         import securedm_collab_bus as collab  # noqa: PLC0415
