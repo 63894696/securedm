@@ -1,0 +1,27 @@
+# SecureDM 壳自定义命令的 app 默认权限。
+# build.rs 在 AppManifest 里声明了 pick_file/pick_folder,这里把它们放开。
+# identifier 前缀 "app:" 由 tauri-build 对 __app__ 包自动加,故这里写裸 allow- 名。
+[default]
+permissions = [
+  "allow-pick-file",
+  "allow-pick-folder",
+  "allow-backend-status",
+  "allow-open-url",
+  "allow-set-tray-hint",
+  "allow-flash-for-attention",
+]
+
+[[permission]]
+identifier = "allow-open-url"
+description = "Enables the open_url command (system browser)."
+commands.allow = ["open_url"]
+
+[[permission]]
+identifier = "allow-set-tray-hint"
+description = "Enables the set_tray_hint command."
+commands.allow = ["set_tray_hint"]
+
+[[permission]]
+identifier = "allow-flash-for-attention"
+description = "Enables the flash_for_attention command."
+commands.allow = ["flash_for_attention"]

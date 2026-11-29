@@ -1,0 +1,132 @@
+{
+  "id": "three-host-v0",
+  "version": 1,
+  "title": "三宿主协作",
+  "summary": "人拍板 · 主控合成方案 · 参谋独立方案/审文案 · 专家写块后端 · 审查后上线",
+  "gallery": true,
+  "closer_slot": "lead",
+  "brief_schema": ["goal", "scope", "acceptance", "forbidden"],
+  "small_task_policy": "lead_local_if_comm_cost_gt_work",
+  "task_policy": {
+    "accept_requires_evidence": true,
+    "accept_evidence": ["artifact", "review_note"],
+    "return_to": "in_progress",
+    "note": "主控验收前须有产物或验收说明；有 blocker 不验收。"
+  },
+  "mention_policy": {
+    "allow_agent_mention_agent": true,
+    "default_path": "lead_to_experts_only",
+    "note": "默认仅主控/房间 closer 可向专家 @ 派活。"
+  },
+  "slots": {
+    "lead": {
+      "required": true,
+      "label": "主控",
+      "aliases": ["主控", "领队", "lead", "队长", "claude"],
+      "may_mention": ["advisor", "worker", "reviewer"],
+      "rules_file": "rules/lead.md"
+    },
+    "advisor": {
+      "required": false,
+      "label": "参谋",
+      "aliases": ["参谋", "参谋", "advisor", "gemini", "文案"],
+      "constraints": ["no_file_write", "independent_of_lead_draft"],
+      "rules_file": "rules/advisor.md"
+    },
+    "worker": {
+      "required": false,
+      "label": "专家",
+      "aliases": ["专家", "专家", "worker", "codex", "gpt", "后端"],
+      "constraints": ["worktree_only", "no_push"],
+      "rules_file": "rules/worker.md"
+    },
+    "reviewer": {
+      "required": false,
+      "label": "审查",
+      "aliases": ["审查", "reviewer", "审"],
+      "capabilities": ["blocker", "suggestion"],
+      "rules_file": "rules/reviewer.md"
+    }
+  },
+  "flow": {
+    "kind": "swimlane",
+    "title": "三宿主协作流程",
+    "lanes": [
+      {
+        "id": "human",
+        "label": "我",
+        "slot": null,
+        "kind": "human",
+        "bindable": true,
+        "hint": "说出需求 · 拍板"
+      },
+      {
+        "id": "lead",
+        "label": "主控",
+        "slot": "lead",
+        "kind": "agent",
+        "bindable": true,
+        "hint": "理解需求 · 合成方案 · 设计 · 前端 · 验收"
+      },
+      {
+        "id": "advisor",
+        "label": "参谋",
+        "slot": "advisor",
+        "kind": "agent",
+        "bindable": true,
+        "hint": "独立出方案 · 审交互和文案"
+      },
+      {
+        "id": "worker",
+        "label": "专家",
+        "slot": "worker",
+        "kind": "agent",
+        "bindable": true,
+        "hint": "写成块的后端 · 回执"
+      }
+    ],
+    "nodes": [
+      {"id": "h1", "lane": "human", "row": 0, "label": "说出需求"},
+      {"id": "l1", "lane": "lead", "row": 1, "label": "理解需求、查代码/数据/线上"},
+      {"id": "l2", "lane": "lead", "row": 2, "label": "出一份方案"},
+      {"id": "a1", "lane": "advisor", "row": 2, "label": "独立出一份方案"},
+      {"id": "l3", "lane": "lead", "row": 3, "label": "逐条对比、合成一份"},
+      {"id": "h2", "lane": "human", "row": 4, "label": "拍板"},
+      {"id": "l4", "lane": "lead", "row": 5, "label": "出设计稿"},
+      {"id": "a2", "lane": "advisor", "row": 6, "label": "审交互和文案"},
+      {"id": "l5", "lane": "lead", "row": 7, "label": "取舍、改稿"},
+      {"id": "l6", "lane": "lead", "row": 8, "label": "定接口和验收标准"},
+      {"id": "l7", "lane": "lead", "row": 9, "label": "派活单"},
+      {"id": "w1", "lane": "worker", "row": 10, "label": "写成块的后端"},
+      {"id": "l8", "lane": "lead", "row": 10, "label": "前端自己写 · 读改动跑测试"},
+      {"id": "w2", "lane": "worker", "row": 11, "label": "回执"}
+    ],
+    "edges": [
+      {"from": "h1", "to": "l1"},
+      {"from": "l1", "to": "l2"},
+      {"from": "l1", "to": "a1"},
+      {"from": "l2", "to": "l3"},
+      {"from": "a1", "to": "l3"},
+      {"from": "l3", "to": "h2"},
+      {"from": "h2", "to": "l4"},
+      {"from": "l4", "to": "a2"},
+      {"from": "a2", "to": "l5"},
+      {"from": "l5", "to": "l6"},
+      {"from": "l6", "to": "l7"},
+      {"from": "l7", "to": "w1"},
+      {"from": "l7", "to": "l8"},
+      {"from": "w1", "to": "w2"},
+      {"from": "w2", "to": "l8"}
+    ],
+    "pipeline": {
+      "label": "开合并请求以后，一路自动到上线",
+      "steps": ["开合并请求", "审查(最多2轮)", "自动检查", "合并", "发布", "核实线上"]
+    }
+  },
+  "min_contract": [
+    "closer_slot_resolvable",
+    "mention_is_explicit_trigger",
+    "brief_fields_required",
+    "seat_acl_declared"
+  ]
+}

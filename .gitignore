@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Rust / Tauri
+target/
+securedm-shell/src-tauri/target/
+
+# 本机运行时数据
+data/
+*.db
+*.db-shm
+*.db-wal
+l4_token
+voice_billing*.json*
+*.log
+
+# 打包产物
+dist/
+build/
+*.exe
+*.msi
+*.zip

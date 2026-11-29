@@ -1,0 +1,9 @@
+cryptography>=41
+websocket-client>=1.7
+websockets>=12
+
+# 可选：SQLCipher 加密的本地会话库（未安装时退化为普通 SQLite）
+# sqlcipher3-binary>=0.5
+
+# 说明：simplex_chat（libsimplex 的 Python 绑定）随本地 libsimplex 安装提供，
+# 不在 PyPI 上；请按其发行说明安装，并用 SIMPLEX_LIBS_DIR 指向库目录。

@@ -1,0 +1,87 @@
+{
+  "id": "custom-kazike-copy",
+  "version": 1,
+  "title": "（旧）卡兹克副本 — 可删，改用导入",
+  "closer_slot": "lead",
+  "brief_schema": [
+    "goal",
+    "scope",
+    "acceptance",
+    "forbidden"
+  ],
+  "small_task_policy": "lead_local_if_comm_cost_gt_work",
+  "mention_policy": {
+    "allow_agent_mention_agent": true,
+    "default_path": "lead_to_experts_only",
+    "note": "专家互 @ 默认关闭由房间策略覆盖; v0 允许 lead→专家。"
+  },
+  "slots": {
+    "lead": {
+      "required": true,
+      "aliases": [
+        "领队",
+        "lead",
+        "队长",
+        "claude"
+      ],
+      "may_mention": [
+        "advisor",
+        "worker",
+        "reviewer"
+      ],
+      "rules_file": "rules/lead.md"
+    },
+    "advisor": {
+      "required": false,
+      "aliases": [
+        "参谋",
+        "参谋",
+        "advisor",
+        "gemini",
+        "文案"
+      ],
+      "constraints": [
+        "no_file_write",
+        "independent_of_lead_draft"
+      ],
+      "rules_file": "rules/advisor.md"
+    },
+    "worker": {
+      "required": false,
+      "aliases": [
+        "专家",
+        "专家",
+        "worker",
+        "codex",
+        "gpt",
+        "后端"
+      ],
+      "constraints": [
+        "worktree_only",
+        "no_push"
+      ],
+      "rules_file": "rules/worker.md"
+    },
+    "reviewer": {
+      "required": false,
+      "aliases": [
+        "审查",
+        "reviewer",
+        "审"
+      ],
+      "severity": [
+        "blocker",
+        "suggestion"
+      ],
+      "rules_file": "rules/reviewer.md"
+    }
+  },
+  "min_contract": [
+    "closer_slot_resolvable",
+    "mention_is_explicit_trigger",
+    "brief_fields_required",
+    "seat_acl_declared"
+  ],
+  "gallery": false,
+  "legacy": true
+}
