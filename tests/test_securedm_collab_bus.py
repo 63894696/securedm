@@ -110,9 +110,13 @@ def test_seat_endpoint_binding(monkeypatch, tmp_path):
     )
     assert r["ok"], r
     ep = r["output"]["endpoint"]
-    assert ep["model"] == "deepseek" and ep["label"] == "DS"
+    # 简写别名按契约补全为上游真实 model id，同时保留显式 label
+    assert ep["model"] == "deepseek-chat", ep
+    assert ep["label"] == "DS"
+    assert ep["api_base"] == "https://api.deepseek.com/v1"
+    assert ep["api_key_env"]
     listed = collab.list_seats()["output"]["seats"]
-    assert listed[0]["endpoint"]["model"] == "deepseek"
+    assert listed[0]["endpoint"]["model"] == "deepseek-chat"
 
 
 def test_filter_events_for_seat():
