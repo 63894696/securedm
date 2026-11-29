@@ -90,11 +90,25 @@ def _token_file_path() -> Path:
 
 
 _TOKEN_FILE = _token_file_path()
-_OPEN_API_CFG_PATH = Path.home() / ".local" / "share" / "aureon" / "securedm_open_api.json"
-_NOTIFY_CFG_PATH = Path.home() / ".local" / "share" / "aureon" / "securedm_notify.json"
-_NETWORK_CFG_PATH = Path.home() / ".local" / "share" / "aureon" / "securedm_network.json"
-_PREFS_CFG_PATH = Path.home() / ".local" / "share" / "aureon" / "securedm_prefs.json"
-_GROUP_AGENT_KEY = Path.home() / ".local" / "share" / "aureon" / "securedm_group_agent.key"
+
+
+def _state_file_path(env_name: str, filename: str) -> Path:
+    """配置文件路径:优先环境变量,回退用户目录默认位置。
+
+    同一台机器跑多个实例时,不设变量就会共写 ~/.local/share/aureon 下的同一份
+    配置;给每个实例设自己的变量即可完全隔离。
+    """
+    _v = (os.environ.get(env_name) or "").strip()
+    if _v:
+        return Path(_v).expanduser()
+    return Path.home() / ".local" / "share" / "aureon" / filename
+
+
+_OPEN_API_CFG_PATH = _state_file_path("SECUREDM_OPEN_API_FILE", "securedm_open_api.json")
+_NOTIFY_CFG_PATH = _state_file_path("SECUREDM_NOTIFY_FILE", "securedm_notify.json")
+_NETWORK_CFG_PATH = _state_file_path("SECUREDM_NETWORK_FILE", "securedm_network.json")
+_PREFS_CFG_PATH = _state_file_path("SECUREDM_PREFS_FILE", "securedm_prefs.json")
+_GROUP_AGENT_KEY = _state_file_path("SECUREDM_GROUP_AGENT_KEY_FILE", "securedm_group_agent.key")
 
 
 def _files_blocked_response() -> dict[str, Any]:

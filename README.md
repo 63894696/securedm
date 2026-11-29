@@ -69,6 +69,7 @@ cargo run
 | `VOICE_BILLING_ENABLED`、`VOICE_TRIAL_MINUTES` | `1`、`120` | 语音账本开关与每月赠送额度 |
 | `WS_SIGNAL_PORT` / `WS_SIGNAL_PUBLIC_HOST` | `18810` / — | 语音信令端口与对外地址 |
 | `CHATROOM_PORT` / `CHATROOM_PUBLIC_HOST` | `18811` / — | 群聊中继端口与对外地址 |
+| `SECUREDM_OPEN_API_FILE` / `SECUREDM_NOTIFY_FILE` / `SECUREDM_NETWORK_FILE` / `SECUREDM_PREFS_FILE` / `SECUREDM_GROUP_AGENT_KEY_FILE` | 用户目录 `aureon/` | 各配置文件路径；多实例时分别指定，否则会共写同一份 |
 
 本机数据默认在 `%USERPROFILE%\.local\share\aureon\`（Linux/macOS 为 `~/.local/share/aureon/`）。
 
@@ -78,6 +79,7 @@ cargo run
 python -m unittest test_securedm_2fa           # 19 项，TOTP / 2FA
 python -m pytest tests/test_securedm_collab_bus.py   # 席位 / @ / Pack
 python -m pytest tests/test_token_file_path.py       # 令牌文件路径：SECUREDM_TOKEN_FILE > TOKEN_FILE > 默认
+python -m pytest tests/test_state_file_path.py       # 五处配置路径：环境变量优先，回退用户目录
 ```
 
 另有 SimpleX 工具面单测（`python -m pytest test_simplex_*.py`，需要 `simplex_chat` 可选导入）。
