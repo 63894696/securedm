@@ -6,6 +6,8 @@ paths that a normal launch hits, then asserts nothing landed in the user's real
 
   * simplex setup        -> <db_prefix>_agent.db / _chat.db      (plaintext SQLite)
   * db password          -> <db_prefix>.key + SQLCipher migration of those DBs
+  * db unlock            -> wrong password rejected, real password reopens them
+  * identity Ed25519     -> identity_ed25519.{key,pub,owner} beside the db prefix
   * integrity trust root -> $SECUREDM_INTEGRITY_TRUST_FILE
   * chatroom relay state -> $CHATROOM_STATE
   * voice billing ledger -> $VOICE_BILLING_PATH + $VOICE_BILLING_AUDIT
@@ -230,9 +232,55 @@ def main() -> int:
             mode = key_file.stat().st_mode & 0o777
             print(f"       key file mode: {oct(mode)} (Windows ACLs, not POSIX)")
 
-        # 3) integrity trust root
+            # 2b) re-open the migrated DB with the password (api_db_unlock -> simplex_setup)
+            bad = web.api_db_unlock("definitely-wrong")
+            res.add(
+                "api_db_unlock rejects wrong password",
+                not bad.get("ok") and bad.get("error") == "口令错误",
+                str(bad.get("error") or bad.get("output")),
+            )
+            unlock = web.api_db_unlock("smoke-pass-1234")
+            rt = web._rt()
+            running = bool(getattr(rt, "_thread", None) and rt._thread.is_alive())
+            res.add(
+                "api_db_unlock reopens encrypted DBs",
+                bool(unlock.get("ok")) and running and getattr(rt, "_db_key", None) == key_hex,
+                str(unlock.get("diagnosable") or unlock.get("error") or ""),
+            )
+            leftovers = sorted(
+                p.name for p in db_prefix.parent.glob(db_prefix.name + "_*.db*")
+                if p.suffix in (".enc",) or ".pre-encrypt-" in p.name
+            )
+            res.add("no plaintext backup/半成品 left behind", not leftovers, str(leftovers))
+
+        # 2c) per-identity Ed25519 keys (signing root, isolated by db_prefix)
         import simplex_integrity as si  # noqa: PLC0415
 
+        rt_i = si._runtime()
+        ident = si._load_or_create_identity(rt_i)
+        key_p, pub_p = si._identity_key_paths(rt_i)
+        owner_p = si._identity_owner_path(rt_i)
+        key_bytes = key_p.read_bytes() if key_p.is_file() else b""
+        pub_bytes = pub_p.read_bytes() if pub_p.is_file() else b""
+        owner = owner_p.read_text(encoding="utf-8").strip() if owner_p.is_file() else ""
+        expected_pub = ident.public_key().public_bytes_raw()
+        res.add(
+            "identity keys under temp db prefix",
+            key_p.is_file() and pub_p.is_file() and key_p.parent == db_prefix.parent,
+            f"{key_p.parent}",
+        )
+        res.add(
+            "identity key pair consistent",
+            len(key_bytes) == 32 and pub_bytes == expected_pub and len(pub_bytes) == 32,
+            f"priv={len(key_bytes)}B pub={len(pub_bytes)}B",
+        )
+        res.add(
+            "identity owner file pins this instance",
+            owner == str(db_prefix),
+            owner or "<missing>",
+        )
+
+        # 3) integrity trust root
         want_trust = Path(env["SECUREDM_INTEGRITY_TRUST_FILE"])
         res.add("trust path from env", si._TRUST_FILE == want_trust, str(si._TRUST_FILE))
         si._set_trust_key(4242, "ab" * 32, "smoke-contact")
@@ -294,6 +342,9 @@ def main() -> int:
     # every write path must have produced its file inside the temp root
     expected = [
         db_prefix.parent / (db_prefix.name + ".key"),
+        db_prefix.parent / "identity_ed25519.key",
+        db_prefix.parent / "identity_ed25519.pub",
+        db_prefix.parent / "identity_ed25519.owner",
         Path(env["SECUREDM_INTEGRITY_TRUST_FILE"]),
         Path(env["CHATROOM_STATE"]),
         Path(env["VOICE_BILLING_PATH"]),
