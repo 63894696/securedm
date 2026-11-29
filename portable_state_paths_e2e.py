@@ -12,6 +12,8 @@ paths that a normal launch hits, then asserts nothing landed in the user's real
   * identity Ed25519     -> identity_ed25519.{key,pub,owner} beside the db prefix;
                             a pair owned by another instance must be refused
   * contact pubkeys      -> integrity_pubkeys.json beside the db prefix
+  * two instances        -> separate DBs, identity keys, owner files and trust
+                            roots, each in its own SECUREDM_DATA_DIR
   * integrity trust root -> $SECUREDM_INTEGRITY_TRUST_FILE
   * chatroom relay state -> $CHATROOM_STATE
   * voice billing ledger -> $VOICE_BILLING_PATH + $VOICE_BILLING_AUDIT
@@ -26,10 +28,12 @@ Exit code 0 = all paths verified inside the temp dir.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import shutil
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import time
@@ -104,6 +108,163 @@ def _diff(before: dict[str, tuple[float, int]], after: dict[str, tuple[float, in
     return sorted(changed)[:10]
 
 
+def _prepare_data_dir(pkg: Path, data: Path, instance: str) -> tuple[dict[str, str], Path]:
+    """Lay out one instance's data dir and return (env, db_prefix) as start.cmd would."""
+    data.mkdir(parents=True, exist_ok=True)
+    db_prefix = data / "securedm-db" / instance
+    token = data / "l4_token"
+    if not token.is_file():
+        token.write_text(instance + "-" + os.urandom(8).hex(), encoding="utf-8")
+    net = data / "securedm_network.json"
+    if not net.is_file():
+        # Unreachable loopback SMP: create the local profile without touching a real server.
+        net.write_text(
+            json.dumps({"smp_server": "smp://127.0.0.1:1", "xftp_server": "", "socks_proxy": "",
+                        "chatroom_public_host": "", "ws_signal_public_host": ""}),
+            encoding="utf-8",
+        )
+    env = {
+        "SECUREDM_DATA_DIR": str(data),
+        "SECUREDM_INSTANCE": instance,
+        "SECUREDM_OPEN_API_FILE": str(data / "securedm_open_api.json"),
+        "SECUREDM_NOTIFY_FILE": str(data / "securedm_notify.json"),
+        "SECUREDM_NETWORK_FILE": str(net),
+        "SECUREDM_PREFS_FILE": str(data / "securedm_prefs.json"),
+        "SECUREDM_GROUP_AGENT_KEY_FILE": str(data / "securedm_group_agent.key"),
+        "SECUREDM_SEATS_FILE": str(data / "securedm_seats.json"),
+        "SECUREDM_SEAT_SECRETS_FILE": str(data / "securedm_seat_secrets.json"),
+        "SECUREDM_ROOM_POLICY_FILE": str(data / "securedm_room_policy.json"),
+        "SECUREDM_TASKS_FILE": str(data / "securedm_tasks.json"),
+        "SECUREDM_PACK_EXPORTS_DIR": str(data / "pack_exports"),
+        "SECUREDM_INTEGRITY_TRUST_FILE": str(data / "simplex" / "integrity_trust.json"),
+        "CHATROOM_STATE": str(data / f"chatroom_state_{instance}.json"),
+        "VOICE_BILLING_PATH": str(data / "voice_billing.json"),
+        "VOICE_BILLING_AUDIT": str(data / "voice_billing_audit.jsonl"),
+        "DM_DB_PREFIX": str(db_prefix),
+        "SECUREDM_TOKEN_FILE": str(token),
+        "TOKEN_FILE": str(token),
+        "SIMPLEX_LIBS_DIR": str(pkg / "libs"),
+        "PYTHONPATH": f"{pkg / 'vendor'}{os.pathsep}{pkg}",
+        "PYTHONNOUSERSITE": "1",
+        "PATH": f"{pkg / 'libs'}{os.pathsep}{pkg / 'runtime' / 'python'}{os.pathsep}{os.environ.get('PATH', '')}",
+        "DM_HOST": "127.0.0.1",
+        "DM_IDENTITY": instance,
+        "SECUREDM_HOSTED": "0",
+        "SECUREDM_ALLOW_FILES": "1",
+        "SECUREDM_KILL_BACKEND": "0",
+    }
+    return env, db_prefix
+
+
+def _worker(pkg: Path, data: Path, instance: str, out: Path) -> int:
+    """One isolated instance in its own process: profile, identity keys, trust root."""
+    env, db_prefix = _prepare_data_dir(pkg, data, instance)
+    os.environ.update(env)
+    for p in (str(pkg), str(pkg / "vendor")):
+        if p not in sys.path:
+            sys.path.insert(0, p)
+    import securedm_web as web  # noqa: PLC0415
+    import simplex_integrity as si  # noqa: PLC0415
+
+    setup = web.api_setup(instance)
+    rt = web._rt()
+    try:
+        ident = si._load_or_create_identity(rt)
+        key_p, pub_p = si._identity_key_paths(rt)
+        si._set_trust_key(4242, "ab" * 32, f"own-{instance}")
+        dbs = sorted(db_prefix.parent.glob(db_prefix.name + "_*.db"))
+        payload = {
+            "ok": bool(setup.get("ok")),
+            "instance": instance,
+            "data_dir": str(data),
+            "db_prefix": str(db_prefix),
+            "db_files": [p.name for p in dbs],
+            "db_bytes": {p.name: p.stat().st_size for p in dbs},
+            "identity_key_sha": hashlib.sha256(key_p.read_bytes()).hexdigest()[:16],
+            "identity_pub_sha": hashlib.sha256(pub_p.read_bytes()).hexdigest()[:16],
+            "identity_fingerprint": si._identity_fingerprint(rt),
+            "identity_pub": ident.public_key().public_bytes_raw().hex()[:16],
+            "owner": si._identity_owner_path(rt).read_text(encoding="utf-8").strip(),
+            "trust_file": str(si._TRUST_FILE),
+            "trust": si._load_trust(),
+        }
+    finally:
+        if getattr(rt, "_thread", None) and rt._thread.is_alive():
+            rt.shutdown()
+    out.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    return 0
+
+
+def _dual_instance(pkg: Path, tmp: Path, res: Results) -> None:
+    """Two instances, two processes, two data dirs: nothing may be shared."""
+    root = tmp / "dual"
+    root.mkdir(parents=True, exist_ok=True)
+    drop = ("SECUREDM_", "VOICE_", "CHATROOM_", "DM_", "SIMPLEX_", "PYTHON")
+    child_env = {k: v for k, v in os.environ.items() if not k.startswith(drop) and k != "TOKEN_FILE"}
+    info: dict[str, dict] = {}
+    for label, inst in (("a", "alpha"), ("b", "bravo")):
+        out = root / f"{label}.json"
+        run = subprocess.run(
+            [sys.executable, str(Path(__file__).resolve()), "--worker", str(root / label), inst, str(out)],
+            env=child_env,
+            capture_output=True,
+            text=True,
+            encoding="mbcs",
+            errors="replace",
+            timeout=300,
+        )
+        info[label] = json.loads(out.read_text(encoding="utf-8")) if out.is_file() else {}
+        res.add(
+            f"dual instance {inst}: worker ok",
+            run.returncode == 0 and bool(info[label].get("ok")),
+            (run.stderr or "").strip()[-160:] or str(info[label].get("db_prefix")),
+        )
+
+    a, b = info.get("a", {}), info.get("b", {})
+    if not (a and b):
+        res.add("dual instance: both payloads present", False, "missing worker output")
+        return
+
+    res.add(
+        "dual instance: separate db dirs",
+        a["db_prefix"] != b["db_prefix"]
+        and a["db_prefix"].startswith(a["data_dir"])
+        and b["db_prefix"].startswith(b["data_dir"]),
+        f"{a['db_prefix']} vs {b['db_prefix']}",
+    )
+    res.add(
+        "dual instance: own DB files each",
+        len(a["db_files"]) >= 2
+        and len(b["db_files"]) >= 2
+        and not set(a["db_files"]) & set(b["db_files"])
+        and all(v > 0 for v in list(a["db_bytes"].values()) + list(b["db_bytes"].values())),
+        f"{a['db_files']} vs {b['db_files']}",
+    )
+    res.add(
+        "dual instance: distinct identity keys",
+        a["identity_key_sha"] != b["identity_key_sha"]
+        and a["identity_pub_sha"] != b["identity_pub_sha"]
+        and a["identity_pub"] != b["identity_pub"],
+        f"{a['identity_fingerprint']} vs {b['identity_fingerprint']}",
+    )
+    res.add(
+        "dual instance: owner pins own prefix",
+        a["owner"] == a["db_prefix"] and b["owner"] == b["db_prefix"] and a["owner"] != b["owner"],
+        f"{a['owner']} vs {b['owner']}",
+    )
+    res.add(
+        "dual instance: separate trust roots",
+        a["trust_file"] != b["trust_file"]
+        and a["trust"]["contacts"].get("4242", {}).get("display") == "own-alpha"
+        and b["trust"]["contacts"].get("4242", {}).get("display") == "own-bravo"
+        and list(a["trust"]["contacts"]) == ["4242"],
+        f"{a['trust_file']} vs {b['trust_file']}",
+    )
+    cross = [p.name for p in (root / "a").rglob("*") if "bravo" in p.name]
+    cross += [p.name for p in (root / "b").rglob("*") if "alpha" in p.name]
+    res.add("dual instance: no cross-instance files", not cross, str(cross) if cross else "clean")
+
+
 def _sqlite_plain_reads(db: Path) -> bool:
     try:
         conn = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True)
@@ -135,6 +296,11 @@ def _sqlcipher_reads(db: Path, key_hex: str) -> tuple[bool, str]:
 
 
 def main() -> int:
+    if sys.argv[1:2] == ["--worker"]:
+        if len(sys.argv) != 5:
+            sys.exit("usage: --worker <data_dir> <instance> <out.json>")
+        pkg = Path(sys.executable).resolve().parents[2]
+        return _worker(pkg, Path(sys.argv[2]), sys.argv[3], Path(sys.argv[4]))
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--package", default=str(DEFAULT_PACKAGE))
     ap.add_argument("--keep", action="store_true", help="keep the temp data dir")
@@ -150,47 +316,7 @@ def main() -> int:
     tmp = Path(tempfile.mkdtemp(prefix="securedm-paths-"))
     data = tmp / "data"
     data.mkdir()
-    db_prefix = data / "securedm-db" / "smoke"
-    token = data / "l4_token"
-    token.write_text("smoke-" + os.urandom(8).hex(), encoding="utf-8")
-
-    # Unreachable loopback SMP: create the local profile without touching a real server.
-    (data / "securedm_network.json").write_text(
-        json.dumps({"smp_server": "smp://127.0.0.1:1", "xftp_server": "", "socks_proxy": "",
-                    "chatroom_public_host": "", "ws_signal_public_host": ""}),
-        encoding="utf-8",
-    )
-
-    env = {
-        "SECUREDM_DATA_DIR": str(data),
-        "SECUREDM_INSTANCE": "smoke",
-        "SECUREDM_OPEN_API_FILE": str(data / "securedm_open_api.json"),
-        "SECUREDM_NOTIFY_FILE": str(data / "securedm_notify.json"),
-        "SECUREDM_NETWORK_FILE": str(data / "securedm_network.json"),
-        "SECUREDM_PREFS_FILE": str(data / "securedm_prefs.json"),
-        "SECUREDM_GROUP_AGENT_KEY_FILE": str(data / "securedm_group_agent.key"),
-        "SECUREDM_SEATS_FILE": str(data / "securedm_seats.json"),
-        "SECUREDM_SEAT_SECRETS_FILE": str(data / "securedm_seat_secrets.json"),
-        "SECUREDM_ROOM_POLICY_FILE": str(data / "securedm_room_policy.json"),
-        "SECUREDM_TASKS_FILE": str(data / "securedm_tasks.json"),
-        "SECUREDM_PACK_EXPORTS_DIR": str(data / "pack_exports"),
-        "SECUREDM_INTEGRITY_TRUST_FILE": str(data / "simplex" / "integrity_trust.json"),
-        "CHATROOM_STATE": str(data / "chatroom_state_smoke.json"),
-        "VOICE_BILLING_PATH": str(data / "voice_billing.json"),
-        "VOICE_BILLING_AUDIT": str(data / "voice_billing_audit.jsonl"),
-        "DM_DB_PREFIX": str(db_prefix),
-        "SECUREDM_TOKEN_FILE": str(token),
-        "TOKEN_FILE": str(token),
-        "SIMPLEX_LIBS_DIR": str(pkg / "libs"),
-        "PYTHONPATH": f"{pkg / 'vendor'}{os.pathsep}{pkg}",
-        "PYTHONNOUSERSITE": "1",
-        "PATH": f"{pkg / 'libs'}{os.pathsep}{pkg / 'runtime' / 'python'}{os.pathsep}{os.environ.get('PATH', '')}",
-        "DM_HOST": "127.0.0.1",
-        "DM_IDENTITY": "smoke",
-        "SECUREDM_HOSTED": "0",
-        "SECUREDM_ALLOW_FILES": "1",
-        "SECUREDM_KILL_BACKEND": "0",
-    }
+    env, db_prefix = _prepare_data_dir(pkg, data, "smoke")
     os.environ.update(env)
     for p in (str(pkg), str(pkg / "vendor")):
         if p not in sys.path:
@@ -429,6 +555,9 @@ def main() -> int:
                     rt.shutdown()
         except Exception as exc:  # noqa: BLE001
             print(f"[warn] runtime shutdown: {exc!r}")
+
+    # two instances side by side: separate DBs, identity keys, owners, trust roots
+    _dual_instance(pkg, tmp, res)
 
     # nothing may have leaked into the real user data dir
     home_after = _snapshot(home_root)
