@@ -7,7 +7,9 @@ paths that a normal launch hits, then asserts nothing landed in the user's real
   * simplex setup        -> <db_prefix>_agent.db / _chat.db      (plaintext SQLite)
   * db password          -> <db_prefix>.key + SQLCipher migration of those DBs
   * db unlock            -> wrong password rejected, real password reopens them
+  * 2FA unlock gate      -> <db_prefix>.totp(.enabled); password alone is rejected
   * identity Ed25519     -> identity_ed25519.{key,pub,owner} beside the db prefix
+  * contact pubkeys      -> integrity_pubkeys.json beside the db prefix
   * integrity trust root -> $SECUREDM_INTEGRITY_TRUST_FILE
   * chatroom relay state -> $CHATROOM_STATE
   * voice billing ledger -> $VOICE_BILLING_PATH + $VOICE_BILLING_AUDIT
@@ -253,6 +255,47 @@ def main() -> int:
             )
             res.add("no plaintext backup/半成品 left behind", not leftovers, str(leftovers))
 
+            # 2c) 2FA (TOTP) branch of the unlock gate: password alone is no longer enough
+            import simplex_totp as stotp  # noqa: PLC0415
+
+            setup2fa = web.api_2fa_setup()
+            secret = (setup2fa.get("output") or {}).get("secret") or ""
+            totp_secret_p = web._totp_secret_path()
+            totp_enabled_p = web._totp_enabled_path()
+            res.add("api_2fa_setup ok", bool(setup2fa.get("ok")) and bool(secret), "secret not printed")
+            res.add(
+                "totp secret file beside db prefix",
+                totp_secret_p.parent == db_prefix.parent and totp_secret_p.is_file(),
+                str(totp_secret_p),
+            )
+            enabled = web.api_2fa_enable(stotp.totp_code(secret)) if secret else {"ok": False}
+            res.add(
+                "api_2fa_enable ok (code accepted)",
+                bool(enabled.get("ok")) and totp_enabled_p.is_file(),
+                str(totp_enabled_p),
+            )
+            no_code = web.api_db_unlock("smoke-pass-1234")
+            res.add(
+                "unlock needs TOTP when 2FA is on",
+                not no_code.get("ok") and no_code.get("error") == "需要动态码",
+                str(no_code.get("error")),
+            )
+            good = stotp.totp_code(secret)
+            wrong = f"{(int(good) + 1) % 1000000:06d}"
+            bad_2fa = web.api_db_unlock("smoke-pass-1234", wrong)
+            res.add(
+                "unlock rejects wrong TOTP",
+                not bad_2fa.get("ok") and bad_2fa.get("error") == "动态码错误",
+                str(bad_2fa.get("error")),
+            )
+            ok_2fa = web.api_db_unlock("smoke-pass-1234", good)
+            rt2 = web._rt()
+            res.add(
+                "unlock succeeds with password + TOTP",
+                bool(ok_2fa.get("ok")) and bool(getattr(rt2, "_thread", None) and rt2._thread.is_alive()),
+                str(ok_2fa.get("diagnosable") or ok_2fa.get("error") or ""),
+            )
+
         # 2c) per-identity Ed25519 keys (signing root, isolated by db_prefix)
         import simplex_integrity as si  # noqa: PLC0415
 
@@ -278,6 +321,16 @@ def main() -> int:
             "identity owner file pins this instance",
             owner == str(db_prefix),
             owner or "<missing>",
+        )
+
+        # 2d) per-contact pubkey store (TOFU anti-downgrade), same isolated directory
+        pubkeys_p = si._pubkeys_file(rt_i)
+        si._save_pubkeys(rt_i, {"contacts": {"4242": {"pubkey_b64": "c21va2UtcHVia2V5", "first_seen": 1.0}}})
+        loaded = si._load_pubkeys(rt_i)
+        res.add(
+            "contact pubkeys store in temp",
+            pubkeys_p.is_file() and pubkeys_p.parent == db_prefix.parent and "4242" in loaded.get("contacts", {}),
+            str(pubkeys_p),
         )
 
         # 3) integrity trust root
@@ -345,6 +398,9 @@ def main() -> int:
         db_prefix.parent / "identity_ed25519.key",
         db_prefix.parent / "identity_ed25519.pub",
         db_prefix.parent / "identity_ed25519.owner",
+        db_prefix.parent / "integrity_pubkeys.json",
+        db_prefix.parent / (db_prefix.name + ".totp"),
+        db_prefix.parent / (db_prefix.name + ".totp.enabled"),
         Path(env["SECUREDM_INTEGRITY_TRUST_FILE"]),
         Path(env["CHATROOM_STATE"]),
         Path(env["VOICE_BILLING_PATH"]),
