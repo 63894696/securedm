@@ -76,7 +76,7 @@ def _default_state_path() -> Path | None:
     if raw.lower() in ("0", "off", "none", "false", "no"):
         return None
     if raw:
-        return Path(raw)
+        return Path(raw).expanduser()
     return Path.home() / ".local" / "share" / "aureon" / "chatroom_state.json"
 
 

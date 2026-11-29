@@ -47,14 +47,14 @@ except ImportError:  # pragma: no cover
 def _default_store() -> Path:
     env = os.environ.get("VOICE_BILLING_PATH", "").strip()
     if env:
-        return Path(env)
+        return Path(env).expanduser()
     return Path.home() / ".local" / "share" / "aureon" / "voice_billing.json"
 
 
 def _default_audit() -> Path:
     env = os.environ.get("VOICE_BILLING_AUDIT", "").strip()
     if env:
-        return Path(env)
+        return Path(env).expanduser()
     return _default_store().with_name("voice_billing_audit.jsonl")
 
 

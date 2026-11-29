@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import threading
 import time
@@ -16,10 +17,23 @@ from typing import Any
 _MODULE_DIR = Path(__file__).resolve().parent
 _PACKS_DIR = _MODULE_DIR / "packs"
 _DEFAULT_PACK_ID = "three-host-v0"
-_SEATS_PATH = Path.home() / ".local" / "share" / "aureon" / "securedm_seats.json"
-_SEAT_SECRETS_PATH = Path.home() / ".local" / "share" / "aureon" / "securedm_seat_secrets.json"
-_ROOM_POLICY_PATH = Path.home() / ".local" / "share" / "aureon" / "securedm_room_policy.json"
-_TASKS_PATH = Path.home() / ".local" / "share" / "aureon" / "securedm_tasks.json"
+def _state_path(env_name: str, *default_parts: str) -> Path:
+    """状态文件/目录路径:优先环境变量,回退用户目录默认位置。
+
+    同一台机器跑多个实例时,不设变量就会共写 ~/.local/share/aureon 下的同一份
+    席位/房间策略/任务;给每个实例设自己的变量即可完全隔离。
+    """
+    _v = (os.environ.get(env_name) or "").strip()
+    if _v:
+        return Path(_v).expanduser()
+    return Path.home() / ".local" / "share" / "aureon" / Path(*default_parts)
+
+
+_SEATS_PATH = _state_path("SECUREDM_SEATS_FILE", "securedm_seats.json")
+_SEAT_SECRETS_PATH = _state_path("SECUREDM_SEAT_SECRETS_FILE", "securedm_seat_secrets.json")
+_ROOM_POLICY_PATH = _state_path("SECUREDM_ROOM_POLICY_FILE", "securedm_room_policy.json")
+_TASKS_PATH = _state_path("SECUREDM_TASKS_FILE", "securedm_tasks.json")
+_PACK_EXPORTS_DIR = _state_path("SECUREDM_PACK_EXPORTS_DIR", "pack_exports")
 
 _TASK_STATUSES = (
     "open",
@@ -832,7 +846,7 @@ def export_pack_zip(pack_id: str = "", dest_path: str = "") -> dict[str, Any]:
     if dest_path:
         out = Path(dest_path)
     else:
-        export_dir = Path.home() / ".local" / "share" / "aureon" / "pack_exports"
+        export_dir = _PACK_EXPORTS_DIR
         export_dir.mkdir(parents=True, exist_ok=True)
         stamp = time.strftime("%Y%m%d-%H%M%S")
         out = export_dir / f"{pid}-{stamp}.zip"

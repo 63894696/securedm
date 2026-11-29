@@ -70,6 +70,9 @@ cargo run
 | `WS_SIGNAL_PORT` / `WS_SIGNAL_PUBLIC_HOST` | `18810` / — | 语音信令端口与对外地址 |
 | `CHATROOM_PORT` / `CHATROOM_PUBLIC_HOST` | `18811` / — | 群聊中继端口与对外地址 |
 | `SECUREDM_OPEN_API_FILE` / `SECUREDM_NOTIFY_FILE` / `SECUREDM_NETWORK_FILE` / `SECUREDM_PREFS_FILE` / `SECUREDM_GROUP_AGENT_KEY_FILE` | 用户目录 `aureon/` | 各配置文件路径；多实例时分别指定，否则会共写同一份 |
+| `SECUREDM_SEATS_FILE` / `SECUREDM_SEAT_SECRETS_FILE` / `SECUREDM_ROOM_POLICY_FILE` / `SECUREDM_TASKS_FILE` / `SECUREDM_PACK_EXPORTS_DIR` | 用户目录 `aureon/` | 协作总线的席位 / 房间策略 / 任务与 Pack 导出目录 |
+| `SECUREDM_INTEGRITY_TRUST_FILE` | 用户目录 `aureon/simplex/` | 文件签名信任根；多实例不指定会共写 |
+| `CHATROOM_STATE` / `VOICE_BILLING_PATH` / `VOICE_BILLING_AUDIT` | 用户目录 `aureon/` | 群聊历史、语音账本与审计文件（`CHATROOM_STATE=off` 关闭落盘） |
 
 本机数据默认在 `%USERPROFILE%\.local\share\aureon\`（Linux/macOS 为 `~/.local/share/aureon/`）。
 

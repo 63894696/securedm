@@ -56,8 +56,20 @@ except Exception:  # noqa: BLE001
     def policy_check_daemon(tool: str, args: dict):  # type: ignore
         return ("allow", "policy_engine 不可用,standalone 放行")
 
+def _trust_file_path() -> Path:
+    """信任根文件路径:优先环境变量,回退用户目录默认位置。
+
+    同机多实例时默认路径是共享的,信任根会被后启动的实例覆盖;
+    用 SECUREDM_INTEGRITY_TRUST_FILE 给每个实例指自己的文件。
+    """
+    _v = (os.environ.get("SECUREDM_INTEGRITY_TRUST_FILE") or "").strip()
+    if _v:
+        return Path(_v).expanduser()
+    return Path.home() / ".local" / "share" / "aureon" / "simplex" / "integrity_trust.json"
+
+
 # 信任根存储(per-install;双方 agent 各自持有,经 E2E 通道交换后对齐)
-_TRUST_FILE = Path.home() / ".local" / "share" / "aureon" / "simplex" / "integrity_trust.json"
+_TRUST_FILE = _trust_file_path()
 _MANIFEST_PREFIX = "[SIGMANIFEST]"
 _MANIFEST_VERSION = 2  # v2 = per-identity Ed25519;v1 = per-contact HMAC(向后兼容保留)
 
