@@ -77,6 +77,7 @@ cargo run
 ```bash
 python -m unittest test_securedm_2fa           # 19 项，TOTP / 2FA
 python -m pytest tests/test_securedm_collab_bus.py   # 席位 / @ / Pack
+python -m pytest tests/test_token_file_path.py       # 令牌文件路径：SECUREDM_TOKEN_FILE > TOKEN_FILE > 默认
 ```
 
 另有 SimpleX 工具面单测（`python -m pytest test_simplex_*.py`，需要 `simplex_chat` 可选导入）。
