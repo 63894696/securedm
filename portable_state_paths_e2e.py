@@ -1,0 +1,320 @@
+"""Smoke test: every state/config/db path of the portable package stays in a temp dir.
+
+Runs the packaged embed Python (re-execs itself into it) and exercises the write
+paths that a normal launch hits, then asserts nothing landed in the user's real
+`~/.local/share/aureon` tree:
+
+  * simplex setup        -> <db_prefix>_agent.db / _chat.db      (plaintext SQLite)
+  * db password          -> <db_prefix>.key + SQLCipher migration of those DBs
+  * integrity trust root -> $SECUREDM_INTEGRITY_TRUST_FILE
+  * chatroom relay state -> $CHATROOM_STATE
+  * voice billing ledger -> $VOICE_BILLING_PATH + $VOICE_BILLING_AUDIT
+
+Usage (any Python; it switches to the package's own interpreter):
+    python portable_state_paths_e2e.py                 # package = dist/securedm-win
+    python portable_state_paths_e2e.py --package <dir>
+    python portable_state_paths_e2e.py --keep          # keep temp dir for inspection
+
+Exit code 0 = all paths verified inside the temp dir.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import sqlite3
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent
+DEFAULT_PACKAGE = REPO / "dist" / "securedm-win"
+
+
+def _package_dir() -> Path:
+    for i, a in enumerate(sys.argv):
+        if a == "--package" and i + 1 < len(sys.argv):
+            return Path(sys.argv[i + 1]).expanduser().resolve()
+        if a.startswith("--package="):
+            return Path(a.split("=", 1)[1]).expanduser().resolve()
+    return DEFAULT_PACKAGE
+
+
+def _reexec_in_package(pkg: Path) -> None:
+    """Run ourselves under the packaged embed Python so we import its deps only."""
+    py = pkg / "runtime" / "python" / "python.exe"
+    if not py.is_file():
+        sys.exit(f"FAIL: packaged python not found: {py}")
+    if Path(sys.executable).resolve() == py.resolve():
+        return
+    os.environ["PYTHONNOUSERSITE"] = "1"
+    os.execv(str(py), [str(py), str(Path(__file__).resolve()), *sys.argv[1:]])
+
+
+class Results:
+    def __init__(self) -> None:
+        self.rows: list[tuple[str, bool, str]] = []
+
+    def add(self, what: str, ok: bool, detail: str = "") -> None:
+        self.rows.append((what, ok, detail))
+        print(f"[{'PASS' if ok else 'FAIL'}] {what}" + (f" - {detail}" if detail else ""))
+
+    @property
+    def failed(self) -> int:
+        return sum(1 for _, ok, _ in self.rows if not ok)
+
+    def report(self) -> int:
+        total = len(self.rows)
+        bad = self.failed
+        print(f"\n{total - bad}/{total} checks passed")
+        if bad:
+            print("FAILED checks:")
+            for what, ok, detail in self.rows:
+                if not ok:
+                    print(f"  - {what}: {detail}")
+            return 1
+        return 0
+
+
+def _snapshot(root: Path) -> dict[str, tuple[float, int]]:
+    if not root.exists():
+        return {}
+    out: dict[str, tuple[float, int]] = {}
+    for dirpath, _dirnames, filenames in os.walk(root):
+        for name in filenames:
+            p = Path(dirpath) / name
+            try:
+                st = p.stat()
+            except OSError:
+                continue
+            out[str(p)] = (st.st_mtime, st.st_size)
+    return out
+
+
+def _diff(before: dict[str, tuple[float, int]], after: dict[str, tuple[float, int]]) -> list[str]:
+    changed = [p for p in after if p not in before or after[p] != before[p]]
+    return sorted(changed)[:10]
+
+
+def _sqlite_plain_reads(db: Path) -> bool:
+    try:
+        conn = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True)
+        try:
+            conn.execute("select count(*) from sqlite_master").fetchone()
+            return True
+        finally:
+            conn.close()
+    except sqlite3.DatabaseError:
+        return False
+
+
+def _sqlcipher_reads(db: Path, key_hex: str) -> tuple[bool, str]:
+    try:
+        from sqlcipher3 import dbapi2 as sqlcipher
+    except Exception as exc:  # noqa: BLE001
+        return False, f"sqlcipher3 unavailable in package: {exc!r}"
+    try:
+        conn = sqlcipher.connect(str(db))
+        try:
+            conn.execute(f"PRAGMA key = '{key_hex}'")
+            tables = conn.execute("select count(*) from sqlite_master").fetchone()[0]
+            integrity = conn.execute("pragma integrity_check").fetchone()[0]
+            return integrity == "ok", f"{tables} tables, integrity {integrity}"
+        finally:
+            conn.close()
+    except Exception as exc:  # noqa: BLE001
+        return False, f"{type(exc).__name__}: {exc}"
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--package", default=str(DEFAULT_PACKAGE))
+    ap.add_argument("--keep", action="store_true", help="keep the temp data dir")
+    args = ap.parse_args()
+
+    pkg = Path(args.package).expanduser().resolve()
+    _reexec_in_package(pkg)
+
+    res = Results()
+    if not (pkg / "libs").is_dir():
+        sys.exit(f"FAIL: package libs missing: {pkg / 'libs'}")
+
+    tmp = Path(tempfile.mkdtemp(prefix="securedm-paths-"))
+    data = tmp / "data"
+    data.mkdir()
+    db_prefix = data / "securedm-db" / "smoke"
+    token = data / "l4_token"
+    token.write_text("smoke-" + os.urandom(8).hex(), encoding="utf-8")
+
+    # Unreachable loopback SMP: create the local profile without touching a real server.
+    (data / "securedm_network.json").write_text(
+        json.dumps({"smp_server": "smp://127.0.0.1:1", "xftp_server": "", "socks_proxy": "",
+                    "chatroom_public_host": "", "ws_signal_public_host": ""}),
+        encoding="utf-8",
+    )
+
+    env = {
+        "SECUREDM_DATA_DIR": str(data),
+        "SECUREDM_INSTANCE": "smoke",
+        "SECUREDM_OPEN_API_FILE": str(data / "securedm_open_api.json"),
+        "SECUREDM_NOTIFY_FILE": str(data / "securedm_notify.json"),
+        "SECUREDM_NETWORK_FILE": str(data / "securedm_network.json"),
+        "SECUREDM_PREFS_FILE": str(data / "securedm_prefs.json"),
+        "SECUREDM_GROUP_AGENT_KEY_FILE": str(data / "securedm_group_agent.key"),
+        "SECUREDM_SEATS_FILE": str(data / "securedm_seats.json"),
+        "SECUREDM_SEAT_SECRETS_FILE": str(data / "securedm_seat_secrets.json"),
+        "SECUREDM_ROOM_POLICY_FILE": str(data / "securedm_room_policy.json"),
+        "SECUREDM_TASKS_FILE": str(data / "securedm_tasks.json"),
+        "SECUREDM_PACK_EXPORTS_DIR": str(data / "pack_exports"),
+        "SECUREDM_INTEGRITY_TRUST_FILE": str(data / "simplex" / "integrity_trust.json"),
+        "CHATROOM_STATE": str(data / "chatroom_state_smoke.json"),
+        "VOICE_BILLING_PATH": str(data / "voice_billing.json"),
+        "VOICE_BILLING_AUDIT": str(data / "voice_billing_audit.jsonl"),
+        "DM_DB_PREFIX": str(db_prefix),
+        "SECUREDM_TOKEN_FILE": str(token),
+        "TOKEN_FILE": str(token),
+        "SIMPLEX_LIBS_DIR": str(pkg / "libs"),
+        "PYTHONPATH": f"{pkg / 'vendor'}{os.pathsep}{pkg}",
+        "PYTHONNOUSERSITE": "1",
+        "PATH": f"{pkg / 'libs'}{os.pathsep}{pkg / 'runtime' / 'python'}{os.pathsep}{os.environ.get('PATH', '')}",
+        "DM_HOST": "127.0.0.1",
+        "DM_IDENTITY": "smoke",
+        "SECUREDM_HOSTED": "0",
+        "SECUREDM_ALLOW_FILES": "1",
+        "SECUREDM_KILL_BACKEND": "0",
+    }
+    os.environ.update(env)
+    for p in (str(pkg), str(pkg / "vendor")):
+        if p not in sys.path:
+            sys.path.insert(0, p)
+
+    home_root = Path.home() / ".local" / "share" / "aureon"
+    home_before = _snapshot(home_root)
+    print(f"package  : {pkg}")
+    print(f"temp data: {data}")
+    print(f"home root: {home_root} ({len(home_before)} files, must stay untouched)\n")
+
+    web = None
+    try:
+        import securedm_web as web  # noqa: PLC0415
+
+        res.add("DM_DB_PREFIX from env", str(web.DM_DB_PREFIX) == str(db_prefix), str(web.DM_DB_PREFIX))
+
+        # 1) real SimpleX profile -> plaintext SQLite DBs under the temp prefix
+        setup = web.api_setup("smoke")
+        ok = bool(setup.get("ok"))
+        dbs = sorted(db_prefix.parent.glob(db_prefix.name + "_*.db"))
+        res.add("api_setup ok", ok, str(setup.get("output") or setup.get("error")))
+        res.add(
+            "setup created DBs in temp prefix",
+            ok and len(dbs) >= 2 and all(_sqlite_plain_reads(d) for d in dbs),
+            ", ".join(f"{d.name} {d.stat().st_size}B" for d in dbs) or "none",
+        )
+
+        # 2) chat-history password -> key file + SQLCipher migration of those DBs
+        pw = web.api_db_set_password("smoke-pass-1234")
+        key_file = db_prefix.parent / (db_prefix.name + ".key")
+        res.add("api_db_set_password ok", bool(pw.get("ok")), str(pw.get("diagnosable") or pw.get("error")))
+        res.add("db key file in temp prefix", key_file.is_file(), str(key_file))
+        migrated = (pw.get("output") or {}).get("migrated") or []
+        res.add("plaintext DBs migrated", len(migrated) >= 2, f"migrated={migrated}")
+        if key_file.is_file() and dbs:
+            key_hex = key_file.read_text(encoding="utf-8").strip().split(":")[-1]
+            for db in dbs:
+                plain_ok = _sqlite_plain_reads(db)
+                enc_ok, detail = _sqlcipher_reads(db, key_hex)
+                res.add(f"{db.name}: plaintext unreadable", not plain_ok, "still readable as plaintext" if plain_ok else "ok")
+                res.add(f"{db.name}: SQLCipher readable with key", enc_ok, detail)
+            mode = key_file.stat().st_mode & 0o777
+            print(f"       key file mode: {oct(mode)} (Windows ACLs, not POSIX)")
+
+        # 3) integrity trust root
+        import simplex_integrity as si  # noqa: PLC0415
+
+        want_trust = Path(env["SECUREDM_INTEGRITY_TRUST_FILE"])
+        res.add("trust path from env", si._TRUST_FILE == want_trust, str(si._TRUST_FILE))
+        si._set_trust_key(4242, "ab" * 32, "smoke-contact")
+        trust_data = json.loads(want_trust.read_text(encoding="utf-8")) if want_trust.is_file() else {}
+        res.add(
+            "trust root written in temp",
+            want_trust.is_file() and "4242" in trust_data.get("contacts", {}),
+            str(want_trust),
+        )
+
+        # 4) chatroom relay state
+        import chatroom_relay as cr  # noqa: PLC0415
+
+        want_state = Path(env["CHATROOM_STATE"])
+        res.add("chatroom state path from env", cr._STATE_FILE == want_state, str(cr._STATE_FILE))
+        room = cr.Room("smoke-room")
+        room.seq = 1
+        room.history = [{"seq": 1, "ts": time.time(), "user_id": "u1", "kind": "text", "text": "hi"}]
+        cr._ROOMS[room.room_id] = room
+        cr._save_state()
+        state_data = json.loads(want_state.read_text(encoding="utf-8")) if want_state.is_file() else {}
+        res.add(
+            "relay state written in temp",
+            "smoke-room" in state_data and want_state.is_file(),
+            str(want_state),
+        )
+        cr._ROOMS.pop(room.room_id, None)
+
+        # 5) voice billing ledger + audit
+        import voice_billing as vb  # noqa: PLC0415
+
+        want_ledger = Path(env["VOICE_BILLING_PATH"])
+        want_audit = Path(env["VOICE_BILLING_AUDIT"])
+        res.add("billing ledger path from env", vb.STORE_PATH == want_ledger, str(vb.STORE_PATH))
+        res.add("billing audit path from env", vb.AUDIT_PATH == want_audit, str(vb.AUDIT_PATH))
+        vb.grant_seconds("smoke-acct", 60, note="smoke")
+        ledger = json.loads(want_ledger.read_text(encoding="utf-8")) if want_ledger.is_file() else {}
+        audit_lines = want_audit.read_text(encoding="utf-8").strip().splitlines() if want_audit.is_file() else []
+        res.add(
+            "billing ledger written in temp",
+            "smoke-acct" in ledger.get("accounts", {}) and want_ledger.is_file(),
+            str(want_ledger),
+        )
+        res.add("billing audit appended in temp", len(audit_lines) >= 1, f"{len(audit_lines)} line(s)")
+    finally:
+        try:
+            if web is not None:
+                rt = web._rt()
+                if getattr(rt, "_thread", None) and rt._thread.is_alive():
+                    rt.shutdown()
+        except Exception as exc:  # noqa: BLE001
+            print(f"[warn] runtime shutdown: {exc!r}")
+
+    # nothing may have leaked into the real user data dir
+    home_after = _snapshot(home_root)
+    leaked = _diff(home_before, home_after)
+    res.add("user aureon dir untouched", not leaked, f"changed: {leaked}" if leaked else f"{len(home_after)} files")
+
+    # every write path must have produced its file inside the temp root
+    expected = [
+        db_prefix.parent / (db_prefix.name + ".key"),
+        Path(env["SECUREDM_INTEGRITY_TRUST_FILE"]),
+        Path(env["CHATROOM_STATE"]),
+        Path(env["VOICE_BILLING_PATH"]),
+        Path(env["VOICE_BILLING_AUDIT"]),
+    ]
+    expected += sorted(db_prefix.parent.glob(db_prefix.name + "_*.db"))
+    missing = [str(p) for p in expected if not p.is_file()]
+    res.add(
+        "expected state files inside temp root",
+        not missing and all(str(p).startswith(str(tmp)) for p in expected),
+        f"{len(expected)} files" + (f", missing/foreign: {missing}" if missing else ""),
+    )
+
+    code = res.report()
+    if args.keep:
+        print(f"\nkept temp dir: {tmp}")
+    else:
+        shutil.rmtree(tmp, ignore_errors=True)
+        print(f"\ntemp dir removed: {tmp}")
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

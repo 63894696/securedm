@@ -87,6 +87,14 @@ python -m pytest tests/test_state_file_path.py       # 五处配置路径：环�
 
 另有 SimpleX 工具面单测（`python -m pytest test_simplex_*.py`，需要 `simplex_chat` 可选导入）。
 
+便携包状态落点冒烟（用包内 embed Python 在临时目录真跑 setup、设口令/SQLCipher 迁移、信任根、
+中继状态、语音账本，再断言用户目录零改动）：
+
+```bash
+python portable_state_paths_e2e.py            # 默认 dist/securedm-win
+python portable_state_paths_e2e.py --package <便携包目录> --keep
+```
+
 若本机全局安装的 pytest 插件与 pytest 版本冲突，先设 `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1`。
 两套主测试当前全绿（19 项 + 9 项）。
 
@@ -98,6 +106,8 @@ python -m pytest tests/test_state_file_path.py       # 五处配置路径：环�
   其中走 MCP 的那条腿需要外部宿主提供 `mcp_prisiragent_server`，裸 HTTP/RPC 腿只依赖本仓。
 - `deploy/`：Windows 便携包与安装包（`pack-securedm-*.ps1` + `securedm-setup.nsi`，需 NSIS 与已装好的运行树），
   以及远端常驻 peer 的安装脚本（`install-securedm-remote-peer.ps1` / `.sh`、`securedm-remote-peer.service`）。
+- 打包需要预编译的 `sqlcipher3`（cp312-win_amd64，PyPI 只有 sdist）：设 `SECUREDM_SQLCIPHER3_DIR`
+  指向含 `sqlcipher3/` 的 site-packages，否则包里设聊天记录口令会 `ModuleNotFoundError`。
 
 ## 安全
 

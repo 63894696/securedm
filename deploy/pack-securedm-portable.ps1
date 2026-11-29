@@ -122,6 +122,25 @@ $env:PYTHONNOUSERSITE = "1"
 & $pyExe -m pip install --no-warn-script-location --upgrade --target $SitePkgs websockets websocket-client tzdata cryptography
 if ($LASTEXITCODE -ne 0) { throw "pip install websockets/websocket-client/tzdata/cryptography failed" }
 
+# sqlcipher3: chat-history password (api_db_set_password -> SQLCipher migration).
+# 它只在设口令时才 import；PyPI 上只有 sdist(编译需 SQLCipher + C 工具链)，
+# 所以从预编译好的 cp312-win_amd64 site-packages 复制 —— 不打包则便携包设口令直接 ModuleNotFoundError。
+$SqlcipherDst = Join-Path $SitePkgs "sqlcipher3"
+if (-not (Test-Path (Join-Path $SqlcipherDst "__init__.py"))) {
+    $cand = $env:SECUREDM_SQLCIPHER3_DIR
+    if ($cand) {
+        $src = Join-Path $cand "sqlcipher3"
+        if (-not (Test-Path $src)) { $src = $cand }
+        if (Test-Path (Join-Path $src "__init__.py")) {
+            Copy-Item $src $SitePkgs -Recurse -Force
+        }
+    }
+    if (-not (Test-Path (Join-Path $SqlcipherDst "__init__.py"))) {
+        Write-Warning "sqlcipher3 not bundled: set SECUREDM_SQLCIPHER3_DIR to a site-packages dir containing sqlcipher3 (cp312-win_amd64). Chat-history password will fail in this package."
+    }
+}
+Remove-Item (Join-Path $SqlcipherDst "__pycache__") -Recurse -Force -ErrorAction SilentlyContinue
+
 # Smoke: import chain（-s 禁用户 site，避免本机 Roaming\Python 假绿）
 $env:SIMPLEX_LIBS_DIR = (Join-Path $Out "libs")
 $env:PYTHONPATH = ((Join-Path $Out "vendor") + ";" + $Out)
@@ -133,10 +152,13 @@ import websocket
 from zoneinfo import ZoneInfo
 ZoneInfo('Asia/Shanghai')
 import cryptography
+import sqlcipher3
+from sqlcipher3 import dbapi2 as sqlcipher_dbapi
 import simplex_chat
 import simplex_integrity
 assert 'Roaming' not in (cryptography.__file__ or ''), cryptography.__file__
-print('imports_ok', websockets.__version__, 'websocket_client', websocket.__version__, 'tzdata_ok', 'cryptography_ok', cryptography.__version__)
+assert 'Roaming' not in (sqlcipher3.__file__ or ''), sqlcipher3.__file__
+print('imports_ok', websockets.__version__, 'websocket_client', websocket.__version__, 'tzdata_ok', 'cryptography_ok', cryptography.__version__, 'sqlcipher_ok', sqlcipher_dbapi.sqlite_version)
 "@
 if ($LASTEXITCODE -ne 0) { throw "portable import smoke failed" }
 
