@@ -17,6 +17,8 @@ SecureDM 是**独立项目**：可以单独部署、单独分发，也可以被�
 | 群聊中继 | `chatroom_relay.py`、`chatroom_client.py` | WebSocket 房间定序 + 成员/历史 |
 | 语音信令 | `ws_signal_server.py` | 群语音频道的信令与计时 |
 | 群语音账本 | `voice_billing.py` | 赠送额度 / 预付时长的本地账本 |
+| 发码站（内测充值） | `voice_code_portal.py` | 个人收款码下单 + 人工/自动发码，给 `voice_billing` 充值 |
+| 加联系人 / 身份轮换 | `simplex_auto_accept.py`、`simplex_rotation.py` | 邀请链接经审批闸后自动接受；换假名 / 重建连接切断可链接性 |
 | 协作编排 | `securedm_collab_bus.py`、`securedm_lead_loop.py`、`securedm_local_collab.py`、`securedm_seat_presets.py`、`packs/` | 席位、@ 派活、Pack 规则、产物验收 |
 | 群聊 E2E | `securedm_groupchat_e2e.py`、`crypto_conduit/` | X25519 + HKDF 房间钥分发，AES-GCM / ChaCha20 加密（Rust `crypto_conduit`） |
 | 桌面壳 | `securedm-shell/` | Tauri WebView 壳，负责拉起后端与原生文件对话框 |
@@ -77,10 +79,19 @@ python -m unittest test_securedm_2fa           # 19 项，TOTP / 2FA
 python -m pytest tests/test_securedm_collab_bus.py   # 席位 / @ / Pack
 ```
 
+另有 SimpleX 工具面单测（`python -m pytest test_simplex_*.py`，需要 `simplex_chat` 可选导入）。
+
 若本机全局安装的 pytest 插件与 pytest 版本冲突，先设 `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1`。
-两套测试当前全绿（19 项 + 9 项）。
+两套主测试当前全绿（19 项 + 9 项）。
 
 群聊 E2E 需要先构建 `crypto_conduit`（`cargo build --release`，产物 `crypto_conduit.dll`/`.so`）。
+
+## 回归脚本与打包
+
+- `e2e/`：本机多端点 / 跨进程 / 跨机协作回归（`run_baseline.py`、`securedm_*_collab.py`、`securedm_remote_peer.py` 等）。
+  其中走 MCP 的那条腿需要外部宿主提供 `mcp_prisiragent_server`，裸 HTTP/RPC 腿只依赖本仓。
+- `deploy/`：Windows 便携包与安装包（`pack-securedm-*.ps1` + `securedm-setup.nsi`，需 NSIS 与已装好的运行树），
+  以及远端常驻 peer 的安装脚本（`install-securedm-remote-peer.ps1` / `.sh`、`securedm-remote-peer.service`）。
 
 ## 安全
 

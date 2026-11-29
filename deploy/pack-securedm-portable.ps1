@@ -1,0 +1,294 @@
+﻿# Pack SecureDM Win: portable tree + zip + NSIS installer
+# Usage: powershell -NoProfile -File deploy\pack-securedm-portable.ps1
+# Output: dist\securedm-win\  + dist\securedm-win.zip + dist\securedm-setup-win.exe
+# Goal: install Setup → Desktop/Start Menu 「Mixin」 → chat (no system Python)
+
+$ErrorActionPreference = "Stop"
+$Root = Split-Path -Parent $PSScriptRoot
+if (-not (Test-Path (Join-Path $Root "securedm_web.py"))) {
+    $Root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+}
+$Out = Join-Path $Root "dist\securedm-win"
+$Cache = Join-Path $Root "dist\cache"
+$ExeSrc = Join-Path $Root "securedm-shell\src-tauri\target\release\securedm-shell.exe"
+$IcoSrc = Join-Path $Root "securedm-shell\src-tauri\icons\icon.ico"
+$LibsSrc = $env:SIMPLEX_LIBS_DIR
+$SimplexChatSrc = $env:SIMPLEX_CHAT_SRC
+$PyEmbedZip = Join-Path $Cache "python-3.12.9-embed-amd64.zip"
+$GetPip = Join-Path $Cache "get-pip.py"
+
+function Stop-LockedShell {
+    Get-Process securedm-shell -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Seconds 1
+}
+
+if (-not (Test-Path $ExeSrc)) {
+    throw "Missing release exe. Build first: cd securedm-shell\src-tauri; cargo build --release"
+}
+if (-not (Test-Path $LibsSrc)) {
+    throw "Missing SimpleX libs: $LibsSrc (set SIMPLEX_LIBS_DIR)"
+}
+if (-not (Test-Path $SimplexChatSrc)) {
+    throw "Missing simplex_chat sources: $SimplexChatSrc (set SIMPLEX_CHAT_SRC to the simplex-chat-python src/simplex_chat directory)"
+}
+
+New-Item -ItemType Directory -Force -Path $Cache | Out-Null
+if (-not (Test-Path $PyEmbedZip)) {
+    Write-Host "Downloading embeddable Python..."
+    & curl.exe -L --retry 3 -o $PyEmbedZip "https://www.python.org/ftp/python/3.12.9/python-3.12.9-embed-amd64.zip"
+    if (-not (Test-Path $PyEmbedZip)) { throw "Failed to download embeddable Python" }
+}
+if (-not (Test-Path $GetPip)) {
+    & curl.exe -L --retry 3 -o $GetPip "https://bootstrap.pypa.io/get-pip.py"
+}
+
+Stop-LockedShell
+if (Test-Path $Out) { Remove-Item -Recurse -Force $Out }
+New-Item -ItemType Directory -Force -Path $Out | Out-Null
+New-Item -ItemType Directory -Force -Path (Join-Path $Out "icons") | Out-Null
+New-Item -ItemType Directory -Force -Path (Join-Path $Out "libs") | Out-Null
+New-Item -ItemType Directory -Force -Path (Join-Path $Out "vendor") | Out-Null
+New-Item -ItemType Directory -Force -Path (Join-Path $Out "runtime\python") | Out-Null
+
+Copy-Item $ExeSrc (Join-Path $Out "securedm-shell.exe")
+if (Test-Path $IcoSrc) { Copy-Item $IcoSrc (Join-Path $Out "icons\icon.ico") }
+
+$pyFiles = @(
+    "securedm_web.py",
+    "securedm_i18n_pack.py",
+    "securedm_collab_bus.py",
+    "securedm_local_collab.py",
+    "chatroom_client.py",
+    "ws_signal_server.py",
+    "chatroom_relay.py",
+    "voice_billing.py",
+    "simplex_tools.py",
+    "simplex_files.py",
+    "simplex_integrity.py",
+    "simplex_a2h.py",
+    "simplex_totp.py",
+    "simplex_runtime.py"
+)
+foreach ($f in $pyFiles) {
+    $src = Join-Path $Root $f
+    if (Test-Path $src) { Copy-Item $src (Join-Path $Out $f) }
+    else { Write-Warning "skip missing $f" }
+}
+
+# 默认编排卡 Pack（P1）
+$packsSrc = Join-Path $Root "packs"
+if (Test-Path $packsSrc) {
+    Copy-Item -Recurse -Force $packsSrc (Join-Path $Out "packs")
+}
+
+# SimpleX FFI libs
+Copy-Item (Join-Path $LibsSrc "*") (Join-Path $Out "libs") -Force
+
+# Vendor simplex_chat (exclude __pycache__)
+$vendorDst = Join-Path $Out "vendor\simplex_chat"
+New-Item -ItemType Directory -Force -Path $vendorDst | Out-Null
+Copy-Item -Path (Join-Path $SimplexChatSrc "*") -Destination $vendorDst -Recurse -Force
+Get-ChildItem $vendorDst -Recurse -Directory -Filter "__pycache__" | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+
+# Embeddable Python
+$PyDir = Join-Path $Out "runtime\python"
+Expand-Archive -Path $PyEmbedZip -DestinationPath $PyDir -Force
+# Enable site / import path
+$pth = Get-ChildItem $PyDir -Filter "python*._pth" | Select-Object -First 1
+if ($pth) {
+    $lines = @(
+        "python312.zip",
+        ".",
+        "..\..\vendor",
+        "..\..",
+        "Lib\site-packages",
+        "import site"
+    )
+    Set-Content -Path $pth.FullName -Value ($lines -join "`r`n") -Encoding ASCII
+}
+
+# get-pip + websockets into embed
+$pyExe = Join-Path $PyDir "python.exe"
+if (-not (Test-Path $pyExe)) { throw "embed python.exe missing" }
+& $pyExe $GetPip --no-warn-script-location
+if ($LASTEXITCODE -ne 0) { throw "get-pip failed" }
+# websockets + tzdata (Windows embed has no IANA TZ DB; voice_billing needs Asia/Shanghai)
+# cryptography: simplex_integrity Ed25519 — 缺则 securedm_web 顶层 import 直接崩，pythonw 静默 → 18801 永不监听
+# embed Python 的 pip 默认会装到 Roaming\Python；必须 --target 打进包内 site-packages
+$SitePkgs = Join-Path $PyDir "Lib\site-packages"
+New-Item -ItemType Directory -Force -Path $SitePkgs | Out-Null
+$env:PYTHONNOUSERSITE = "1"
+# websocket-client：群 oneshot / 席位自动回帖用同步 WS；websockets：chatroom 异步中继
+& $pyExe -m pip install --no-warn-script-location --upgrade --target $SitePkgs websockets websocket-client tzdata cryptography
+if ($LASTEXITCODE -ne 0) { throw "pip install websockets/websocket-client/tzdata/cryptography failed" }
+
+# Smoke: import chain（-s 禁用户 site，避免本机 Roaming\Python 假绿）
+$env:SIMPLEX_LIBS_DIR = (Join-Path $Out "libs")
+$env:PYTHONPATH = ((Join-Path $Out "vendor") + ";" + $Out)
+& $pyExe -s -c @"
+import sys
+sys.path[:0] = [r'$Out\vendor', r'$Out']
+import websockets
+import websocket
+from zoneinfo import ZoneInfo
+ZoneInfo('Asia/Shanghai')
+import cryptography
+import simplex_chat
+import simplex_integrity
+assert 'Roaming' not in (cryptography.__file__ or ''), cryptography.__file__
+print('imports_ok', websockets.__version__, 'websocket_client', websocket.__version__, 'tzdata_ok', 'cryptography_ok', cryptography.__version__)
+"@
+if ($LASTEXITCODE -ne 0) { throw "portable import smoke failed" }
+
+# Docs
+$docs = @(
+    @{ Src = "deploy\mixin-open-api.md"; Dst = "docs\open-api.md" }
+)
+foreach ($d in $docs) {
+    $src = Join-Path $Root $d.Src
+    if (Test-Path $src) {
+        $dst = Join-Path $Out $d.Dst
+        New-Item -ItemType Directory -Path (Split-Path $dst) -Force | Out-Null
+        Copy-Item $src $dst
+    }
+}
+
+@'
+@echo off
+REM 密信便携客户端 — 解压后双击即可；无黑窗；关窗进托盘
+setlocal EnableExtensions
+cd /d "%~dp0"
+
+set "SECUREDM_ROOT=%~dp0"
+if "%SECUREDM_ROOT:~-1%"=="\" set "SECUREDM_ROOT=%SECUREDM_ROOT:~0,-1%"
+
+set "SECUREDM_PYTHON=%SECUREDM_ROOT%\runtime\python\pythonw.exe"
+if not exist "%SECUREDM_PYTHON%" set "SECUREDM_PYTHON=%SECUREDM_ROOT%\runtime\python\python.exe"
+set "SIMPLEX_LIBS_DIR=%SECUREDM_ROOT%\libs"
+set "PYTHONPATH=%SECUREDM_ROOT%\vendor;%SECUREDM_ROOT%"
+set "PATH=%SECUREDM_ROOT%\libs;%SECUREDM_ROOT%\runtime\python;%PATH%"
+set "PYTHONNOUSERSITE=1"
+
+set DM_HOST=127.0.0.1
+set DM_PORT=18801
+set DM_IDENTITY=mixin
+set WS_SIGNAL_HOST=127.0.0.1
+set WS_SIGNAL_PORT=18810
+REM 异地群聊/语音信令走公网中继；本机仍起 18810/18811 作回退，但 UI 连公网
+set WS_SIGNAL_PUBLIC_HOST=wss://signal.dreamproject.qzz.io/ws
+set SECUREDM_BASE=http://127.0.0.1:18801
+set SECUREDM_HOSTED=0
+set SECUREDM_ALLOW_FILES=1
+set SECUREDM_MAX_UPLOAD_BYTES=10485760
+set SECUREDM_INSTANCE=mixin-client
+set SECUREDM_KILL_BACKEND=0
+set CHATROOM_HOST=127.0.0.1
+set CHATROOM_PORT=18811
+set CHATROOM_PUBLIC_HOST=wss://signal.dreamproject.qzz.io/chat
+set CHATROOM_MAX_MEMBERS=30
+set CHATROOM_MAX_HISTORY=500
+set CHATROOM_STATE=%USERPROFILE%\.local\share\aureon\chatroom_state_mixin.json
+set VOICE_BILLING_ENABLED=1
+set VOICE_TRIAL_MINUTES=120
+set VOICE_BILLING_TICK_SEC=60
+set VOICE_BILLING_PATH=%USERPROFILE%\.local\share\aureon\voice_billing.json
+set VOICE_BILLING_AUDIT=%USERPROFILE%\.local\share\aureon\voice_billing_audit.jsonl
+set VOICE_REDEEM_REMOTE_URL=https://www.babelspan.com/voice-pay
+set VOICE_CAMPAIGN_END=2026-12-31
+set "DM_DB_PREFIX=%USERPROFILE%\.local\share\aureon\securedm-db\mixin-client"
+set "SECUREDM_TOKEN_FILE=%USERPROFILE%\.local\share\aureon\l4_token"
+
+set "EXE=%~dp0securedm-shell.exe"
+if not exist "%EXE%" (
+  echo Missing securedm-shell.exe
+  pause
+  exit /b 1
+)
+if not exist "%SECUREDM_PYTHON%" (
+  echo Missing embedded Python under runtime\python
+  pause
+  exit /b 1
+)
+
+start "" "%EXE%"
+endlocal
+exit /b 0
+'@ | Set-Content -Encoding ASCII -Path (Join-Path $Out "start.cmd")
+
+$Version = "0.1.0"
+$tauriConf = Join-Path $Root "securedm-shell\src-tauri\tauri.conf.json"
+if (Test-Path $tauriConf) {
+    $m = Select-String -Path $tauriConf -Pattern '"version"\s*:\s*"([^"]+)"' | Select-Object -First 1
+    if ($m) { $Version = $m.Matches[0].Groups[1].Value }
+}
+Set-Content -Encoding ASCII -Path (Join-Path $Out "VERSION.txt") -Value $Version
+
+@'
+密信 SecureDM（Windows）
+========================
+
+推荐：运行 securedm-setup-win.exe 安装后，从桌面或开始菜单点「密信」图标。
+
+便携用法（高级）
+----------------
+1. 解压到任意目录（勿只在压缩包里打开）
+2. 双击 securedm-shell.exe 或 start.cmd
+3. 首次会自动生成本机访问令牌与干净聊天库
+
+本包已内嵌
+----------
+- 桌面壳 securedm-shell.exe（托盘 / 原生选文件）
+- Python 3.12 embed + websockets + tzdata（无需系统 Python）
+- SimpleX libsimplex 等 libs
+- simplex_chat Python 绑定
+
+数据位置（本机，不含在安装包内）
+--------------------------------
+%USERPROFILE%\.local\share\aureon\securedm-db\mixin-client\
+%USERPROFILE%\.local\share\aureon\l4_token
+
+托盘
+----
+点窗口 X = 隐藏到托盘（后端继续收信）
+托盘左键 = 打开窗口；右键「退出」= 结束
+
+说明
+----
+网站 https://dm.babelspan.com/ 只提供下载与充值，不存你的会话。
+群语音中继/信令可走公网服务；私信 E2E 密钥在本机。
+'@ | Set-Content -Encoding UTF8 -Path (Join-Path $Out "README.txt")
+
+# Assert: package must not ship user DB / tokens
+$dirty = @()
+$dirty += Get-ChildItem $Out -Recurse -Include *.db,*.db-wal,*.db-shm,l4_token,chatroom_state*.json -File -ErrorAction SilentlyContinue
+if ($dirty.Count -gt 0) {
+    throw ("Package contains user data files (refuse ship): " + (($dirty | ForEach-Object { $_.FullName }) -join "; "))
+}
+
+$Zip = Join-Path $Root "dist\securedm-win.zip"
+if (Test-Path $Zip) { Remove-Item -Force $Zip }
+$tar = Get-Command tar -ErrorAction SilentlyContinue
+if ($tar) {
+    Push-Location (Split-Path $Out)
+    & tar -a -c -f $Zip (Split-Path $Out -Leaf)
+    Pop-Location
+} else {
+    Compress-Archive -Path $Out -DestinationPath $Zip -Force
+}
+
+# NSIS installer (desktop + Start Menu shortcut → securedm-shell.exe)
+$Nsis = "C:\Program Files (x86)\NSIS\makensis.exe"
+$SetupOut = Join-Path $Root "dist\securedm-setup-win.exe"
+$Nsi = Join-Path $Root "deploy\securedm-setup.nsi"
+if (-not (Test-Path $Nsis)) { throw "makensis not found: $Nsis" }
+if (-not (Test-Path $Nsi)) { throw "missing $Nsi" }
+& $Nsis /V2 "/DVERSION=$Version" "/DOUT_DIR=$Out" "/DSETUP_OUT=$SetupOut" $Nsi
+if ($LASTEXITCODE -ne 0) { throw "NSIS build failed" }
+if (-not (Test-Path $SetupOut)) { throw "Setup exe missing after NSIS" }
+
+$size = [math]::Round((Get-Item $Zip).Length / 1MB, 1)
+$ssize = [math]::Round((Get-Item $SetupOut).Length / 1MB, 1)
+Write-Host "OK: $Out"
+Write-Host "OK: $Zip ($size MB)"
+Write-Host "OK: $SetupOut ($ssize MB) v$Version"
+Get-ChildItem $Out | Format-Table Name, Length -AutoSize

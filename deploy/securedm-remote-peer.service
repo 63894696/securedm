@@ -1,0 +1,18 @@
+[Unit]
+Description=SecureDM remote collab peer (events → artifact)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=-/etc/default/securedm-remote-peer
+WorkingDirectory=/opt/securedm
+# 脚本可从仓库 e2e/ 同步到 /opt/securedm/securedm_remote_peer.py
+ExecStart=/usr/bin/python3 /opt/securedm/securedm_remote_peer.py --daemon
+Restart=on-failure
+RestartSec=3
+# 勿把 L4 token 写进 unit 文件；放 EnvironmentFile（600）
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
