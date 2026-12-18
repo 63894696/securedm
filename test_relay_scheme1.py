@@ -194,3 +194,47 @@ def test_chat_read_members_requires_membership():
         mem2 = [json.loads(x) for x in ws2.sent if '"members"' in x]
         assert hist2 and any(m["body"]["text"] == "secret" for m in hist2[0]["msgs"])
         assert mem2 and any(m["user_id"] == "alice" for m in mem2[0]["members"])
+
+
+def test_chat_join_secret_blocks_userid_hijack():
+    """同 user_id 重连必须出示首入时 join_secret 的 sha256；否则拒绝且不顶掉旧连接/不进入成员表。"""
+    import asyncio
+    import hashlib
+    import json
+    with tempfile.TemporaryDirectory() as td:
+        os.environ["RELAY_TOKEN_FILE"] = str(Path(td) / "nonexistent.json")
+        os.environ["CHATROOM_STATE"] = "off"
+        chat = _load("_chat_claim", "chatroom_relay.py")
+        room = "claimroom"
+        ws1 = FakeConn([{"type": "join", "room": room, "user_id": "alice",
+                         "display_name": "Alice", "join_secret": "sec-alice"}])
+        asyncio.run(chat._handle(ws1))
+        j1 = [json.loads(x) for x in ws1.sent if '"joined"' in x]
+        assert j1, ws1.sent
+        invite = j1[0]["invite"]
+        r = chat._get_room(room)
+        assert r.claims["alice"] == hashlib.sha256(b"sec-alice").hexdigest()
+        # 攻击者：不带/带错 join_secret → user_id-taken；不产生 joined，也不 error=replaced
+        for bad in (None, "guess-secret"):
+            msg = {"type": "join", "room": room, "user_id": "alice",
+                   "display_name": "Eve", "invite": invite}
+            if bad is not None:
+                msg["join_secret"] = bad
+            wsx = FakeConn([msg])
+            asyncio.run(chat._handle(wsx))
+            out = [json.loads(x) for x in wsx.sent]
+            assert any(o.get("error") == "user_id-taken" for o in out), out
+            assert not any(o.get("type") == "joined" for o in out), out
+            assert wsx.closed
+        # 本人带原 secret 重连 → 放行
+        ws2 = FakeConn([{"type": "join", "room": room, "user_id": "alice",
+                         "display_name": "Alice", "invite": invite,
+                         "join_secret": "sec-alice"}])
+        asyncio.run(chat._handle(ws2))
+        assert any('"joined"' in x for x in ws2.sent), ws2.sent
+        # 成员离开后 claim 仍保留：空窗期也不能被陌生人用该 user_id 抢占
+        r.members.pop("alice", None)
+        ws3 = FakeConn([{"type": "join", "room": room, "user_id": "alice",
+                         "display_name": "Eve", "invite": invite, "join_secret": "guess"}])
+        asyncio.run(chat._handle(ws3))
+        assert any('"user_id-taken"' in x for x in ws3.sent), ws3.sent

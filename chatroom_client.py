@@ -183,6 +183,8 @@ class ChatClient:
             "display_name": self.name, "token": _token(), "is_bot": self.is_bot,
             # 公钥随 join 公告,供其他成员验签(身份=公钥,无需服务端登记)
             "pubkey": base64.b64encode(self.id.pub_bytes).decode(),
+            # 身份凭据(确定性签名;防同 user_id 顶号) → relay 存 sha256
+            "join_secret": self.id.sign(b"join-claim:" + self.room.encode("utf-8")),
         }
         if self.e2e is not None:
             # E2E 公告:suite=1 conduit pub 走 e2e_pub(b64,relay 透传≤2048);

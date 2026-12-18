@@ -11,7 +11,8 @@
 - **本机**：`securedm_web.py` 只监听 `127.0.0.1`（默认）。身份库、令牌与账本都在本机用户目录下。
 - **群聊**：房间钥按成员逐个封装分发（suite=2：X25519 ECDH + HKDF + AES-256-GCM；群主轮换），
   中继（`chatroom_relay.py`）只做定序与转发、不持有房间钥。Web UI（`securedm_web.py`）与 `chatroom_client.py`
-  均已接入 E2E；**agent/席位短连接（`_group_oneshot`）仍为明文**（已知缺口）。中继仍可见成员表/seq/时间等元数据，
+  与 agent/席位短连接（`_group_oneshot`）均已接入 E2E。中继仍可见成员表/seq/时间等元数据；
+  同 user_id 重连需持 join_secret 哈希凭据（防顶号），消息另行 Ed25519 验签。
   群聊密文与 `invite` 落盘（0600）。
 - **桌面壳**：Tauri 壳以 WebView 加载本机服务，不引入远程内容。
 

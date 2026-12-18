@@ -1378,6 +1378,110 @@ def _group_agent_identity():
     return ident
 
 
+def _agent_e2e_state() -> dict[str, Any]:
+    """agent/席位短连接用 suite=2 E2E 材料(本机文件):x25519 私钥 + 房间钥账本。"""
+    import base64 as _b64
+    import secrets as _secrets
+    p = _GROUP_AGENT_KEY.with_name(_GROUP_AGENT_KEY.name + ".e2e.json")
+    st: dict[str, Any] = {"x25519_priv": "", "rooms": {}}
+    try:
+        if p.is_file():
+            raw_st = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(raw_st, dict):
+                st = raw_st
+    except Exception:  # noqa: BLE001
+        st = {"x25519_priv": "", "rooms": {}}
+    if not st.get("x25519_priv"):
+        st["x25519_priv"] = _b64.b64encode(_secrets.token_bytes(32)).decode()
+        _agent_e2e_save(st)
+    return st
+
+
+def _agent_e2e_save(st: dict[str, Any]) -> None:
+    p = _GROUP_AGENT_KEY.with_name(_GROUP_AGENT_KEY.name + ".e2e.json")
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(st), encoding="utf-8")
+        try:
+            os.chmod(p, 0o600)
+        except OSError:
+            pass
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _agent_x25519(priv32: bytes):
+    from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+    return X25519PrivateKey.from_private_bytes(priv32)
+
+
+def _agent_x25519_pub(priv32: bytes) -> bytes:
+    from cryptography.hazmat.primitives import serialization as _ser
+    return _agent_x25519(priv32).public_key().public_bytes(
+        _ser.Encoding.Raw, _ser.PublicFormat.Raw)
+
+
+def _agent_hkdf_key(shared: bytes) -> bytes:
+    from cryptography.hazmat.primitives import hashes as _h
+    from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+    return HKDF(algorithm=_h.SHA256(), length=32,
+                salt=b"\x00" * 32, info=b"securedm-roomkey-v1").derive(shared)
+
+
+def _agent_unwrap_roomkey(priv32: bytes, eph_b64: str, nonce_b64: str, ct_b64: str) -> bytes:
+    import base64 as _b64
+    from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    shared = _agent_x25519(priv32).exchange(
+        X25519PublicKey.from_public_bytes(_b64.b64decode(eph_b64)))
+    return AESGCM(_agent_hkdf_key(shared)).decrypt(
+        _b64.b64decode(nonce_b64), _b64.b64decode(ct_b64), None)
+
+
+def _agent_seal_text(key32: bytes, text: str) -> tuple[str, str]:
+    import base64 as _b64
+    import secrets as _secrets
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    nonce = _secrets.token_bytes(12)
+    ct = AESGCM(key32).encrypt(nonce, text.encode("utf-8"), None)
+    return _b64.b64encode(nonce).decode(), _b64.b64encode(ct).decode()
+
+
+def _agent_open_text(key32: bytes, nonce_b64: str, ct_b64: str) -> str:
+    import base64 as _b64
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    return AESGCM(key32).decrypt(
+        _b64.b64decode(nonce_b64), _b64.b64decode(ct_b64), None).decode("utf-8")
+
+
+def _agent_room_key(st: dict[str, Any], room: str, epoch: int | None = None) -> bytes | None:
+    import base64 as _b64
+    ent = (st.get("rooms") or {}).get(room)
+    if not isinstance(ent, dict):
+        return None
+    try:
+        ep = int(ent.get("cur", -1)) if epoch is None else int(epoch)
+    except (TypeError, ValueError):
+        return None
+    kb = (ent.get("keys") or {}).get(str(ep))
+    if not kb:
+        return None
+    try:
+        return _b64.b64decode(kb)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _agent_set_room_key(st: dict[str, Any], room: str, epoch: int, key32: bytes) -> None:
+    import base64 as _b64
+    rooms = st.setdefault("rooms", {})
+    ent = rooms.setdefault(room, {"cur": -1, "keys": {}})
+    ent.setdefault("keys", {})[str(int(epoch))] = _b64.b64encode(key32).decode()
+    if int(epoch) > int(ent.get("cur", -1)):
+        ent["cur"] = int(epoch)
+    _agent_e2e_save(st)
+
+
 def _group_oneshot(
     room: str,
     display_name: str,
@@ -1394,11 +1498,17 @@ def _group_oneshot(
     admin_target: str = "",
     admin_invite: str = "",
 ) -> dict[str, Any]:
-    """短连接:join → 可选 history/members/send/kick/mute/invite/transfer → leave。供 agent RPC。"""
+    """短连接:join → 可选 history/members/send/kick/mute/invite/transfer → leave。供 agent RPC。
+
+    E2E(suite=2，2026-12-19 接入)：text/history 场景 join 公告 e2e_x25519，等待群主/持钥者
+    下发 key-dist 后用房间钥加密发言(ctext)、按 epoch 解历史；拿不到钥则拒绝发送(不回落明文)。
+    """
     try:
         import websocket  # noqa: WPS433
     except Exception as e:  # noqa: BLE001
         return _err("websocket_missing", f"需要 websocket-client: {e}")
+    import base64 as _b64
+    import hashlib as _hl
     import chatroom_client as cc  # noqa: WPS433
 
     room = (room or "").strip()
@@ -1411,10 +1521,75 @@ def _group_oneshot(
     history: list[dict] = []
     members: list[dict] = []
     errors: list[str] = []
+    need_e2e = (text is not None) or bool(want_history)
+    est = _agent_e2e_state()
+    try:
+        xpriv = _b64.b64decode(est["x25519_priv"])
+        xpub_b64 = _b64.b64encode(_agent_x25519_pub(xpriv)).decode()
+    except Exception as e:  # noqa: BLE001
+        return _err("group_e2e_init_failed", f"群 E2E 密钥初始化失败: {e!r}")
+    pub_b64 = _b64.b64encode(ident.pub_bytes).decode()
+    text_sent = False
+    history_received = False
+    grace_until: float | None = None
+    await_key_until: float | None = None
     try:
         ws = websocket.create_connection(url, timeout=timeout_sec)
     except Exception as e:  # noqa: BLE001
         return _err("group_connect_failed", f"连不上群中继 {url}: {e}")
+
+    def _post_text(txt: str) -> bool:
+        nonlocal text_sent
+        body = None
+        if need_e2e:
+            key = _agent_room_key(est, room)
+            if key is None:
+                return False
+            ent = (est.get("rooms") or {}).get(room) or {}
+            epoch = int(ent.get("cur", 0))
+            nonce_b64, ct_b64 = _agent_seal_text(key, txt)
+            body = {"kind": "ctext", "suite": 2, "epoch": epoch, "room": room,
+                    "nonce": nonce_b64, "ct": ct_b64}
+        else:
+            body = {"kind": "text", "text": txt}
+        mention_payload = mentions if isinstance(mentions, list) else []
+        sig = ident.sign(cc._canonical({  # noqa: SLF001
+            "room": room, "body": body, "user_id": ident.user_id,
+        }))
+        ws.send(json.dumps({
+            "type": "post", "room": room, "user_id": ident.user_id,
+            "display_name": name, "body": body, "mentions": mention_payload,
+            "pubkey": pub_b64, "sig": sig,
+        }, ensure_ascii=False))
+        text_sent = True
+        return True
+
+    def _maybe_take_keydist(msg: dict) -> bool:
+        b = msg.get("body") or {}
+        if not isinstance(b, dict) or b.get("kind") != "key-dist" or int(b.get("suite") or 0) != 2:
+            return False
+        # 只认验签通过且指纹==user_id 的 key-dist(与 Web 端一致，防投毒)
+        pk, sg, uid = str(msg.get("pubkey", "")), str(msg.get("sig", "")), str(msg.get("user_id", ""))
+        if not pk or not sg:
+            return False
+        try:
+            fp = _b64.urlsafe_b64encode(_hl.sha256(_b64.b64decode(pk)).digest()).decode().rstrip("=")[:16]
+            if fp != uid:
+                return False
+            if not cc.verify(pk, cc._canonical({"room": room, "body": b, "user_id": uid}), sg):  # noqa: SLF001
+                return False
+        except Exception:  # noqa: BLE001
+            return False
+        to_uid = str(b.get("to_user_id") or "")
+        if to_uid and to_uid != ident.user_id:
+            return False
+        try:
+            key = _agent_unwrap_roomkey(xpriv, str(b.get("eph", "")), str(b.get("nonce", "")), str(b.get("ct", "")))
+            _agent_set_room_key(est, room, int(b.get("epoch") or 0), key)
+            return True
+        except Exception:  # noqa: BLE001
+            return False
+
     try:
         join = {
             "type": "join",
@@ -1423,15 +1598,25 @@ def _group_oneshot(
             "display_name": name,
             "token": _ACCESS_TOKEN or _token(),
             "is_bot": True,
-            "pubkey": __import__("base64").b64encode(ident.pub_bytes).decode(),
+            "pubkey": pub_b64,
+            # 身份凭据(防同 user_id 顶号):确定性 Ed25519 签名 → relay 存 sha256
+            "join_secret": ident.sign(b"join-claim:" + room.encode("utf-8")),
         }
+        if need_e2e:
+            join["e2e_x25519"] = xpub_b64
+            join["suites"] = [2]
         if invite:
             join["invite"] = invite
         ws.send(json.dumps(join, ensure_ascii=False))
         deadline = time.time() + timeout_sec
         while time.time() < deadline:
+            # 历史已收到且过了等钥宽限 → 结束；等钥超时 → 结束
+            if history_received and grace_until is not None and time.time() >= grace_until:
+                break
+            if await_key_until is not None and time.time() >= await_key_until:
+                break
             try:
-                ws.settimeout(max(0.2, deadline - time.time()))
+                ws.settimeout(max(0.1, deadline - time.time()))
                 raw = ws.recv()
             except Exception:  # noqa: BLE001
                 break
@@ -1462,35 +1647,23 @@ def _group_oneshot(
                 elif want_members and not members:
                     ws.send(json.dumps({"type": "members", "room": room}))
                 elif text is not None:
-                    body = {"kind": "text", "text": text}
-                    mention_payload = mentions if isinstance(mentions, list) else []
-                    sig = ident.sign(cc._canonical({  # noqa: SLF001
-                        "room": room, "body": body, "user_id": ident.user_id,
-                    }))
-                    ws.send(json.dumps({
-                        "type": "post", "room": room, "user_id": ident.user_id,
-                        "display_name": name, "body": body, "mentions": mention_payload,
-                        "pubkey": __import__("base64").b64encode(ident.pub_bytes).decode(),
-                        "sig": sig,
-                    }, ensure_ascii=False))
-                    break
+                    if _post_text(text):
+                        break
+                    await_key_until = time.time() + min(3.0, max(0.5, timeout_sec - 0.5))
                 else:
                     break
+            elif t == "msg":
+                if need_e2e:
+                    _maybe_take_keydist(msg)
+                    if text is not None and not text_sent and _agent_room_key(est, room) is not None:
+                        if _post_text(text):
+                            break
+                    if want_history and isinstance(msg.get("body"), dict) and (msg.get("body") or {}).get("kind") == "ctext":
+                        history.append(msg)
             elif t == "history":
                 history = list(msg.get("msgs") or [])
-                if text is not None:
-                    body = {"kind": "text", "text": text}
-                    mention_payload = mentions if isinstance(mentions, list) else []
-                    sig = ident.sign(cc._canonical({
-                        "room": room, "body": body, "user_id": ident.user_id,
-                    }))
-                    ws.send(json.dumps({
-                        "type": "post", "room": room, "user_id": ident.user_id,
-                        "display_name": name, "body": body, "mentions": mention_payload,
-                        "pubkey": __import__("base64").b64encode(ident.pub_bytes).decode(),
-                        "sig": sig,
-                    }, ensure_ascii=False))
-                break
+                history_received = True
+                grace_until = time.time() + 0.9  # 留窗口等群主随后到的 key-dist
             elif t == "members":
                 members = list(msg.get("members") or [])
                 break
@@ -1513,16 +1686,32 @@ def _group_oneshot(
         return _err("group_error", errors[0])
     if joined is None:
         return _err("group_timeout", f"加入 {room} 超时({url})")
-    # 明文摘要供 agent 阅读(v1 群正文在 body.text)
+    if text is not None and not text_sent:
+        return _err(
+            "group_no_room_key",
+            "未能取得群房间密钥（需群主/持钥成员在线一次以分发密钥）；已拒绝回落明文发送。",
+        )
+    # 历史摘要供 agent/前端阅读:ctext 按 epoch 解密(无钥→None),旧明文 body.text 保留兼容
     plain = []
     for m in history:
         body = m.get("body") or {}
+        txt = None
+        if isinstance(body, dict):
+            if body.get("kind") == "ctext":
+                key = _agent_room_key(est, room, body.get("epoch"))
+                if key is not None:
+                    try:
+                        txt = _agent_open_text(key, str(body.get("nonce", "")), str(body.get("ct", "")))
+                    except Exception:  # noqa: BLE001
+                        txt = None
+            else:
+                txt = body.get("text")
         plain.append({
             "seq": m.get("seq"),
             "user_id": m.get("user_id"),
             "display_name": m.get("display_name"),
             "ts": m.get("ts"),
-            "text": body.get("text") if isinstance(body, dict) else None,
+            "text": txt,
             "body": body,
         })
     return _ok({
@@ -1532,7 +1721,7 @@ def _group_oneshot(
         "owner": (joined or {}).get("owner"),
         "members": members,
         "history": plain if want_history else None,
-        "sent": text if text is not None else None,
+        "sent": text if text_sent else None,
         "admin_action": admin_action or None,
         "admin_target": admin_target or None,
         "ws": url,
@@ -9013,6 +9202,16 @@ const GroupE2E=(()=>{
   return {b64e, b64d, ensureX25519, x25519Pub, wrapRoomKey, unwrapRoomKey, sealMsg, openMsg, setRoomKey, curKey, getRoomKey, sentEpoch, markSent};
 })();
 function _gb64(buf){ const u=buf instanceof Uint8Array?buf:new Uint8Array(buf); let s=''; for(let i=0;i<u.length;i++) s+=String.fromCharCode(u[i]); return btoa(s); }
+function _groupJoinSecret(room){
+  // 入群身份凭据(防同 user_id 顶号/冒名):首入随机生成并本机持久,重连复用。
+  const KEY='chatroom_claim_v1';
+  let m={}; try{ m=JSON.parse(localStorage.getItem(KEY)||'{}')||{}; }catch(e){ m={}; }
+  if(!m[room]){
+    m[room]=_gb64(crypto.getRandomValues(new Uint8Array(32)));
+    try{ localStorage.setItem(KEY, JSON.stringify(m)); }catch(e){}
+  }
+  return m[room];
+}
 async function _groupVerifyMsg(m, room){
   // true=验签通过 / false=签名无效或指纹不符 / null=无签名(旧客户端或 soft id)
   if(!m||!m.pubkey||!m.sig) return null;
@@ -9366,6 +9565,7 @@ function connectGroupWs(){
     const join={type:'join',room:room,user_id:gState.id.user_id,display_name:gState.displayName||window._activeUser||'anon',token:TOKEN};
     if(xpub){ join.e2e_x25519=xpub; join.suites=[2]; }
     if(gState.pendingInvite) join.invite=gState.pendingInvite;
+    try{ join.join_secret=_groupJoinSecret(room); }catch(e){ console.warn('join secret', e); }
     ws.send(JSON.stringify(join));
     gState.wsRoom=room;
     setCtx('群 · '+room+' · 已连');
@@ -9512,6 +9712,17 @@ function connectGroupWs(){
       if(msg.error==='replaced'){
         try{ws.close();}catch(e){}
         _markGroupReplaced(msg.diagnosable||'本身份已在其他窗口进入本群，本窗已断开。点左侧会话可重新连接。');
+        return;
+      }
+      if(msg.error==='user_id-taken'){
+        gState.authFailed=true;
+        clearTimeout(gState.reconnectTimer);
+        try{ws.close(4003);}catch(e){}
+        setCtx('群 · '+(gState.room||'')+' · 身份被占用');
+        if(!gState._claimErrTold){
+          gState._claimErrTold=true;
+          appendGroupSys(msg.diagnosable||'该 user_id 已被占用且身份凭据校验失败，已拒绝(未影响原连接)。若你是本人，请用原浏览器/客户端身份重连。');
+        }
         return;
       }
       if(msg.error==='unauthorized'){

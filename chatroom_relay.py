@@ -41,6 +41,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import secrets
@@ -179,6 +180,10 @@ class Room:
         self.invite_claimed: bool = False
         self.owner: str = ""   # 群主 user_id:当前在场成员中首位加入者;离开即释放(空群不长期占坑)
         self.muted: set[str] = set()  # 群主禁言的 user_id
+        # 身份凭据(防同 user_id 顶号/冒名):user_id -> sha256(join_secret)。
+        # 首次入群登记；之后同 user_id 必须出示同一 secret 才能 join(含离线后重连)。
+        # 与成员表分离保存:成员离开后仍保留,防止身份空窗期被陌生人抢占。
+        self.claims: dict[str, str] = {}
 
     def next_seq(self) -> int:
         self.seq += 1
@@ -227,7 +232,7 @@ class Room:
     def to_json(self) -> dict:
         return {"room_id": self.room_id, "seq": self.seq, "history": self.history,
                 "invite": self.invite, "invite_claimed": self.invite_claimed, "owner": self.owner,
-                "muted": sorted(self.muted),
+                "muted": sorted(self.muted), "claims": self.claims,
                 "members": [{k: v for k, v in m.items() if k not in ("conn",)} | {"user_id": uid}
                             for uid, m in self.members.items()]}
 
@@ -362,6 +367,7 @@ def _load_state() -> None:
             r.invite_claimed = bool(rd.get("invite_claimed", True))
             r.owner = rd.get("owner", "")
             r.muted = set(str(u) for u in (rd.get("muted") or []))
+            r.claims = {str(k): str(v) for k, v in (rd.get("claims") or {}).items()}
             # 成员不恢复连接,只恢复名册(online=False)
             for m in rd.get("members", []):
                 ent = {
@@ -430,6 +436,22 @@ async def _handle(ws: ServerConnection) -> None:
                     await _send(ws, {"type": "error", "error": "invite-required"})
                     await ws.close(code=4003)
                     return
+                # 身份凭据校验(防同 user_id 顶号/冒名顶替):
+                # 已有 claim 的 user_id,新连接必须出示同一 join_secret 的 sha256；
+                # 否则直接拒绝且【不】踢旧连接(旧连接保持在线不受影响)。
+                _secret = str(msg.get("join_secret", "") or "")[:256]
+                _sh = hashlib.sha256(_secret.encode("utf-8")).hexdigest() if _secret else ""
+                _known = room.claims.get(user_id, "")
+                if _known:
+                    if not _sh or _sh != _known:
+                        await _send(ws, {
+                            "type": "error", "error": "user_id-taken",
+                            "diagnosable": "该 user_id 已被占用且身份凭据校验失败，已拒绝(未影响原连接)。若你是本人，请用原浏览器/客户端身份重连。",
+                        })
+                        await ws.close(code=4003)
+                        return
+                elif _sh:
+                    room.claims[user_id] = _sh
                 # 同 user_id 旧连接踢掉。先发 error=replaced(关码在部分 WebView 会变成 1006),
                 # 客户端据此停自动重连,避免双窗互踢刷「已加入/同步历史」。
                 old = room.members.get(user_id)

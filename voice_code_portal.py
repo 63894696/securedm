@@ -874,12 +874,10 @@ function applyStatic(){
   document.getElementById('dlHint').textContent = t('downloadHint');
   const we=document.getElementById('webEntries');
   if(we){
-    // 安全修复(2026-12-19)：入口不再内嵌访问令牌（旧写法把 L4_TOKEN 明文暴露在公开页面）。
-    // 已在本机登录过的浏览器由本地令牌自动恢复；否则页面会要求粘贴自己的令牌。
-    we.innerHTML=
-      '<a href="https://signal.dreamproject.qzz.io/ui/win/" style="color:var(--acc);font-weight:600">'+esc(t('openPc'))+'</a>'
-      +'<span style="color:var(--mut)">·</span>'
-      +'<a href="https://signal.dreamproject.qzz.io/ui/pad/" style="color:var(--acc);font-weight:600">'+esc(t('openPad'))+'</a>';
+    // 2026-12-19：公网托管 Web UI 已整体下线（隐私优先：不再公开暴露本机 hub 的 web 入口）。
+    // 桌面/移动端请用客户端（本机 Web 仅 127.0.0.1 / 应用壳内）。
+    we.innerHTML='';
+    we.style.display='none';
   }
   document.getElementById('steps').textContent = t('steps');
   document.getElementById('labPkg').textContent = t('packages');
