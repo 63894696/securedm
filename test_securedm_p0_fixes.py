@@ -51,6 +51,7 @@ def test_page_js_syntax():
         "const __CHATROOM_HOST__ = '__CHATROOM_HOST_VALUE__';",
         "const __CHATROOM_HOST__ = 'wss://example.invalid/chat';",
     )
+    js = js.replace("__ICE_SERVERS_VALUE__", "[{urls:'stun:stun.l.google.com:19302'}]")
     for ph, val in (
         ("__APP_BASE_VALUE__", "/"), ("__HOSTED_VALUE__", "0"),
         ("__ALLOW_FILES_VALUE__", "1"), ("__GROUP_MAX_MEMBERS_VALUE__", "30"),
@@ -155,3 +156,57 @@ def test_receive_api_rechecks_path_and_verify_uses_exact_path():
     m2 = re.search(r"def simplex_verify_file_by_manifest\(.*?(?=\n# ─)", _read(INTEGRITY), re.S)
     assert m2 and "if path:" in m2.group(0)
     assert '"path": path' in web
+
+
+def test_ice_servers_configurable():
+    """TURN 可配置:默认 STUN、配置文件/环境变量注入、非法项过滤。"""
+    import importlib.util
+    import json
+    import os
+    import tempfile
+
+    spec = importlib.util.spec_from_file_location("_sd_web_ice", WEB)
+    mod = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    sys.modules["_sd_web_ice"] = mod
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        pass
+
+    def render(cfg=None, env_ice=""):
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "securedm_network.json"
+            if cfg is not None:
+                p.write_text(json.dumps(cfg), encoding="utf-8")
+            old_net, old_env = mod._NETWORK_CFG_PATH, os.environ.get("SECUREDM_ICE_SERVERS")
+            mod._NETWORK_CFG_PATH = p
+            if env_ice:
+                os.environ["SECUREDM_ICE_SERVERS"] = env_ice
+            else:
+                os.environ.pop("SECUREDM_ICE_SERVERS", None)
+            try:
+                return mod._render_page()
+            finally:
+                mod._NETWORK_CFG_PATH = old_net
+                if old_env is None:
+                    os.environ.pop("SECUREDM_ICE_SERVERS", None)
+                else:
+                    os.environ["SECUREDM_ICE_SERVERS"] = old_env
+
+    def ice_line(page):
+        i = page.index("const ICE_SERVERS=")
+        return page[i:page.index(";", i)]
+
+    assert "stun:stun.l.google.com:19302" in ice_line(render(cfg=None))
+    turn_cfg = {"ice_servers": [
+        {"urls": "stun:stun.l.google.com:19302"},
+        {"urls": "turn:turn.example.com:3478", "username": "demo", "credential": "secret"},
+    ]}
+    line = ice_line(render(cfg=turn_cfg))
+    assert "turn:turn.example.com:3478" in line and "demo" in line
+    env = json.dumps([{"urls": "turn:env.example.com:3478", "username": "u", "credential": "c"}])
+    assert "turn:env.example.com:3478" in ice_line(render(cfg=None, env_ice=env))
+    bad = {"ice_servers": [{"urls": "turn:ok.example:3478"}, {"username": "no urls"}, "str"]}
+    line = ice_line(render(cfg=bad))
+    assert "turn:ok.example:3478" in line and "no urls" not in line

@@ -69,6 +69,7 @@ cargo run
 | `VOICE_BILLING_ENABLED`、`VOICE_TRIAL_MINUTES` | `1`、`120` | 语音账本开关与每月赠送额度 |
 | `WS_SIGNAL_PORT` / `WS_SIGNAL_PUBLIC_HOST` | `18810` / — | 语音信令端口与对外地址 |
 | `CHATROOM_PORT` / `CHATROOM_PUBLIC_HOST` | `18811` / — | 群聊中继端口与对外地址 |
+| `SECUREDM_ICE_SERVERS` | — | WebRTC ICE/TURN 服务器（JSON 数组，格式同 `RTCPeerConnection` 的 `iceServers`）；未设时仅用 Google STUN。配置文件 `securedm_network.json` 里的 `ice_servers` 同效。
 | `SECUREDM_OPEN_API_FILE` / `SECUREDM_NOTIFY_FILE` / `SECUREDM_NETWORK_FILE` / `SECUREDM_PREFS_FILE` / `SECUREDM_GROUP_AGENT_KEY_FILE` | 用户目录 `aureon/` | 各配置文件路径；多实例时分别指定，否则会共写同一份 |
 | `SECUREDM_SEATS_FILE` / `SECUREDM_SEAT_SECRETS_FILE` / `SECUREDM_ROOM_POLICY_FILE` / `SECUREDM_TASKS_FILE` / `SECUREDM_PACK_EXPORTS_DIR` | 用户目录 `aureon/` | 协作总线的席位 / 房间策略 / 任务与 Pack 导出目录 |
 | `SECUREDM_INTEGRITY_TRUST_FILE` | 用户目录 `aureon/simplex/` | 文件签名信任根；多实例不指定会共写 |

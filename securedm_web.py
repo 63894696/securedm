@@ -389,6 +389,9 @@ def _network_cfg_defaults() -> dict[str, Any]:
         # 群聊 / 语音信令公网中继（异地必须一致）
         "chatroom_public_host": "wss://signal.dreamproject.qzz.io/chat",
         "ws_signal_public_host": "wss://signal.dreamproject.qzz.io/ws",
+        # ICE/TURN 服务器数组(标准 RTCPeerConnection iceServers 格式)。
+        # 空 = 前端沿用默认 STUN;填 TURN 可跨对称 NAT/企业防火墙。
+        "ice_servers": [],
     }
 
 
@@ -408,6 +411,23 @@ def load_network_cfg() -> dict[str, Any]:
                     cfg["chatroom_public_host"] = str(raw["chatroom_public_host"]).strip()
                 if raw.get("ws_signal_public_host"):
                     cfg["ws_signal_public_host"] = str(raw["ws_signal_public_host"]).strip()
+                if "ice_servers" in raw:
+                    v = raw.get("ice_servers")
+                    if isinstance(v, list):
+                        clean = []
+                        for item in v:
+                            if not isinstance(item, dict) or not item.get("urls"):
+                                continue
+                            entry = {"urls": str(item["urls"]).strip()}
+                            # 凭据只放这里,不写日志/不回显到普通 API
+                            if item.get("username"):
+                                entry["username"] = str(item["username"]).strip()
+                            if item.get("credential"):
+                                entry["credential"] = str(item["credential"]).strip()
+                            if item.get("credentialType"):
+                                entry["credentialType"] = str(item["credentialType"]).strip()
+                            clean.append(entry)
+                        cfg["ice_servers"] = clean
     except Exception:  # noqa: BLE001
         pass
     # env overrides (installer / advanced)
@@ -426,6 +446,18 @@ def load_network_cfg() -> dict[str, Any]:
         cfg["chatroom_public_host"] = env_chat
     if env_ws:
         cfg["ws_signal_public_host"] = env_ws
+    # SECUREDM_ICE_SERVERS: JSON 数组字符串,格式同 RTCPeerConnection iceServers。
+    env_ice = os.environ.get("SECUREDM_ICE_SERVERS", "").strip()
+    if env_ice:
+        try:
+            parsed = json.loads(env_ice)
+            if isinstance(parsed, list) and all(isinstance(x, dict) and x.get("urls") for x in parsed):
+                cfg["ice_servers"] = [
+                    {k: str(v).strip() for k, v in x.items() if k in ("urls", "username", "credential", "credentialType")}
+                    for x in parsed
+                ]
+        except Exception:  # noqa: BLE001
+            pass
     return cfg
 
 
@@ -10769,7 +10801,7 @@ async function sendText(t){
 // ═══════════════ 2 人 E2E 通话(P2P WebRTC,信令经 E2E 加密通道)═══════════════
 let pc=null, localStream=null, callState='idle', callTimer=null, screenTrack=null, isCaller=false, callStartTs=0;
 let _makingOffer=false;  // 完美协商:本端正在产 reoffer 时置位,供 glare 回退判定
-const ICE_SERVERS=[{urls:'stun:stun.l.google.com:19302'}];  // P2P STUN;内网直连为主,无需 TURN
+const ICE_SERVERS=__ICE_SERVERS_VALUE__;  // 见 securedm_network.json / SECUREDM_ICE_SERVERS;默认 STUN
 const PAGE_LOAD_TS = new Date().toISOString();  // 只响应页面加载后的信令,忽略历史遗留
 const STALE_CALL_MS = 45000;  // 通话握手 45s 未完成自动复位 idle(防卡在 answering 收 busy 死循环)
 
@@ -12843,6 +12875,15 @@ def _render_page(app_base: str = "") -> str:
         f"const __CHATROOM_HOST__ = {json.dumps(chat_host)};",
         1,
     )
+    # ICE/TURN:配置优先,空则保持原默认 STUN 行为(完全向后兼容)
+    ice_servers = []
+    try:
+        ice_servers = (load_network_cfg() or {}).get("ice_servers") or []
+    except Exception:  # noqa: BLE001
+        ice_servers = []
+    if not isinstance(ice_servers, list) or not ice_servers:
+        ice_servers = [{"urls": "stun:stun.l.google.com:19302"}]
+    page = page.replace("__ICE_SERVERS_VALUE__", json.dumps(ice_servers, ensure_ascii=False), 1)
     page = page.replace("__ALLOW_FILES_VALUE__", "true" if SECUREDM_ALLOW_FILES else "false")
     try:
         max_mem = int(os.environ.get("CHATROOM_MAX_MEMBERS", "30"))
