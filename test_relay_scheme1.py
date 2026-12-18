@@ -77,6 +77,27 @@ def test_room_auto_invite_and_founder():
         assert data["invite"] == r.invite
 
 
+def test_invite_claimed_survives_empty_purge():
+    """空房清理后 invite 保留且 invite_claimed 不回退：不能靠输房间名重新领码。"""
+    with tempfile.TemporaryDirectory() as td:
+        os.environ["RELAY_TOKEN_FILE"] = str(Path(td) / "nonexistent.json")
+        os.environ["CHATROOM_STATE"] = "off"
+        chat = _load("_chat_purge", "chatroom_relay.py")
+        r = chat.Room("purgeroom")
+        assert r.invite_claimed is False, "新房邀请码未领取"
+        # 模拟首入者领取
+        r.invite_claimed = True
+        r.owner = "founder"
+        # 空房清理（owner 重置，invite_claimed 必须保留）
+        chat._purge_empty_room_history(r)
+        assert r.owner == ""
+        assert r.invite, "invite 应保留"
+        assert r.invite_claimed is True, "invite_claimed 不能在空房清理后回退"
+        # 持久化再恢复：老字段兼容 + 新字段保留
+        data = r.to_json()
+        assert data["invite_claimed"] is True
+
+
 def test_default_token_auth_open():
     """方案1默认：无 _ACCESS_TOKEN、无 token 表 → 所有 token 放行。"""
     with tempfile.TemporaryDirectory() as td:

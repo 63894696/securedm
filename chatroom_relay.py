@@ -158,6 +158,10 @@ class Room:
         # 首入者(群主)放行并在 joined 回执里拿到明文；后来者必须带对。
         # 群主可用 set-invite 改成自定义值；revoke-invite 显式清空才变开放房。
         self.invite: str = secrets.token_urlsafe(6)
+        # 邀请码是否已被首入者领取。空房清理会重置 owner 但保留 invite，
+        # 若用 owner 判断首入，房间空了之后任何人输房间名都能进并领码 → 门禁失效。
+        # 这个标志持久化且不被空房清理重置。
+        self.invite_claimed: bool = False
         self.owner: str = ""   # 群主 user_id:当前在场成员中首位加入者;离开即释放(空房不长期占坑)
         self.muted: set[str] = set()  # 群主禁言的 user_id
 
@@ -207,7 +211,7 @@ class Room:
 
     def to_json(self) -> dict:
         return {"room_id": self.room_id, "seq": self.seq, "history": self.history,
-                "invite": self.invite, "owner": self.owner,
+                "invite": self.invite, "invite_claimed": self.invite_claimed, "owner": self.owner,
                 "muted": sorted(self.muted),
                 "members": [{k: v for k, v in m.items() if k not in ("conn",)} | {"user_id": uid}
                             for uid, m in self.members.items()]}
@@ -297,7 +301,8 @@ async def _broadcast(room: Room, msg: dict, exclude: ServerConnection | None = N
 
 
 def _purge_empty_room_history(room: "Room") -> bool:
-    """空房清理历史(服务器落盘那份)。保留 invite,重置 seq/owner/muted。
+    """空房清理历史(服务器落盘那份)。保留 invite 与 invite_claimed,重置 seq/owner/muted。
+    注意：invite_claimed 必须保留，否则房间空了之后任何人输房间名都能重新领邀请码。
     返回是否有改动。"""
     changed = bool(room.history or room.seq or room.owner or room.muted)
     room.history = []
@@ -334,6 +339,8 @@ def _load_state() -> None:
             r.seq = rd.get("seq", 0)
             r.history = rd.get("history", [])
             r.invite = rd.get("invite", "")
+            # 老房间 state 无此字段 → 默认已领取（保持旧行为，不强制新门禁）
+            r.invite_claimed = bool(rd.get("invite_claimed", True))
             r.owner = rd.get("owner", "")
             r.muted = set(str(u) for u in (rd.get("muted") or []))
             # 成员不恢复连接,只恢复名册(online=False)
@@ -399,7 +406,7 @@ async def _handle(ws: ServerConnection) -> None:
                 # invite 门禁(方案1 强制)：
                 #   - 首入者(房间尚无群主)放行，成为群主并在 joined 回执里拿到 invite 明文；
                 #   - 后来者必须带对 invite；群主显式清空 invite 后变开放房。
-                is_founder = not room.owner
+                is_founder = not room.invite_claimed
                 if room.invite and not is_founder and msg.get("invite") != room.invite:
                     await _send(ws, {"type": "error", "error": "invite-required"})
                     await ws.close(code=4003)
@@ -460,9 +467,10 @@ async def _handle(ws: ServerConnection) -> None:
                     "has_invite": bool(room.invite),
                 }
                 # 首入者(群主)拿到 invite 明文，客户端据此自动记住并可复制邀请链接。
-                # 明文只发给群主，不广播、不入日志。
+                # 明文只发给群主，不广播、不入日志；领取后永久置位，空房清理不回退。
                 if is_founder and room.invite:
                     joined_resp["invite"] = room.invite
+                    room.invite_claimed = True
                 await _send(ws, joined_resp)
                 joined_ev = {
                     "type": "member-joined" if is_new else "member-online",
