@@ -43,6 +43,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import secrets
 import sys
 import time
 from pathlib import Path
@@ -52,6 +53,7 @@ from websockets.asyncio.server import serve, ServerConnection
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import relay_tokens as rt_tokens  # noqa: E402  (一机一 token 表；无账号)
+import relay_ratelimit as ratelimit  # noqa: E402  (per-IP 限流；方案1滥用防护)
 
 WS_HOST = os.environ.get("CHATROOM_HOST", "0.0.0.0")
 WS_PORT = int(os.environ.get("CHATROOM_PORT", "18811"))
@@ -109,10 +111,12 @@ _ACCESS_TOKEN = _token()
 
 
 def _token_ok(supplied: str) -> bool:
-    """令牌校验：兼容旧 _ACCESS_TOKEN，另接受 token 表中的未吊销一机一 token。
+    """令牌校验（方案1：普通用户零配置，默认完全开放）。
 
-    既没设 _ACCESS_TOKEN、token 表也为空时返回 True（本机测试/默认开放），
-    与改造前"服务端没配 token 就跳过校验"的行为一致。公网部署请 mint 并保留校验。
+    普通用户：不设 _ACCESS_TOKEN、不建 token 表 → 直接放行，用户无需任何 token。
+    运维增强：只有显式配置了 _ACCESS_TOKEN 或 RELAY_TOKEN_FILE 表文件时才校验，
+    供管理员 / 远程 peer / 机器人做可选的可吊销鉴权。滥用防护由强制群邀请码、
+    per-IP 限流、语音服务端身份计费承担（见本文件顶部说明）。
     """
     # 是否启用校验：设了 _ACCESS_TOKEN 或 token 表文件存在即启用。
     # 不能用"表里有 token"判断——把最后一个 token revoke 后表会变空，
@@ -150,7 +154,10 @@ class Room:
         self.members: dict[str, dict] = {}
         self.seq = 0  # 服务器单调序号(最后分配的)
         self.history: list[dict] = []  # [{seq,user_id,display_name,ts,body,mentions}]
-        self.invite: str = ""  # 入门密钥(空=开放房);仅群主可设/换/吊销
+        # 方案1(强制邀请码)：新房自动生成入门密钥，防止公网开放房被陌生人占用。
+        # 首入者(群主)放行并在 joined 回执里拿到明文；后来者必须带对。
+        # 群主可用 set-invite 改成自定义值；revoke-invite 显式清空才变开放房。
+        self.invite: str = secrets.token_urlsafe(6)
         self.owner: str = ""   # 群主 user_id:当前在场成员中首位加入者;离开即释放(空房不长期占坑)
         self.muted: set[str] = set()  # 群主禁言的 user_id
 
@@ -363,6 +370,12 @@ async def _handle(ws: ServerConnection) -> None:
             mtype = msg.get("type")
 
             if mtype == "join":
+                # per-IP 限流（方案1：无账号，靠 IP 层防滥用）
+                ok, why = ratelimit.allow_join(ws)
+                if not ok:
+                    await _send(ws, {"type": "error", "error": "rate-limited", "diagnosable": why})
+                    await ws.close(code=4008)
+                    return
                 if not _token_ok(msg.get("token")):
                     await _send(ws, {"type": "error", "error": "unauthorized"})
                     await ws.close(code=4001)
@@ -383,8 +396,11 @@ async def _handle(ws: ServerConnection) -> None:
                     await _send(ws, {"type": "error", "error": "room+user_id required"})
                     continue
                 room = _get_room(room_id)
-                # invite 门禁:房间设了入门密钥且未带对 → 拒绝并断连(invite 不入日志/不回显)
-                if room.invite and msg.get("invite") != room.invite:
+                # invite 门禁(方案1 强制)：
+                #   - 首入者(房间尚无群主)放行，成为群主并在 joined 回执里拿到 invite 明文；
+                #   - 后来者必须带对 invite；群主显式清空 invite 后变开放房。
+                is_founder = not room.owner
+                if room.invite and not is_founder and msg.get("invite") != room.invite:
                     await _send(ws, {"type": "error", "error": "invite-required"})
                     await ws.close(code=4003)
                     return
@@ -435,13 +451,19 @@ async def _handle(ws: ServerConnection) -> None:
                     room.owner = user_id
                 _note_room_occupancy(room)
                 _CONN_META[ws] = (room_id, user_id)
-                await _send(ws, {
+                ratelimit.acquire(ws)
+                joined_resp = {
                     "type": "joined", "room": room_id, "user_id": user_id,
                     "owner": room.owner,  # 群主 user_id
                     "members": room.member_list(), "last_seq": room.seq,
                     "muted": sorted(room.muted),
                     "has_invite": bool(room.invite),
-                })
+                }
+                # 首入者(群主)拿到 invite 明文，客户端据此自动记住并可复制邀请链接。
+                # 明文只发给群主，不广播、不入日志。
+                if is_founder and room.invite:
+                    joined_resp["invite"] = room.invite
+                await _send(ws, joined_resp)
                 joined_ev = {
                     "type": "member-joined" if is_new else "member-online",
                     "user_id": user_id, "display_name": display_name, "is_bot": is_bot,
@@ -651,6 +673,7 @@ async def _handle(ws: ServerConnection) -> None:
     except websockets.exceptions.ConnectionClosed:  # noqa: BLE001
         pass
     finally:
+        ratelimit.release(ws)
         meta = _CONN_META.pop(ws, None)
         if meta:
             room_id, user_id = meta

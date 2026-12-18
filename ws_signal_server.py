@@ -49,6 +49,7 @@ if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
 import voice_billing as vb  # noqa: E402
 import relay_tokens as rt_tokens  # noqa: E402  (一机一 token 表；无账号)
+import relay_ratelimit as ratelimit  # noqa: E402  (per-IP 限流；方案1滥用防护)
 
 WS_HOST = os.environ.get("WS_SIGNAL_HOST", "0.0.0.0")  # 0.0.0.0:手机经 LAN IP 可达;token 仍守门
 WS_PORT = int(os.environ.get("WS_SIGNAL_PORT", "18810"))
@@ -96,10 +97,12 @@ _ACCESS_TOKEN = _token()
 
 
 def _token_ok(supplied: str) -> bool:
-    """令牌校验：兼容旧 _ACCESS_TOKEN，另接受 token 表中的未吊销一机一 token。
+    """令牌校验（方案1：普通用户零配置，默认完全开放）。
 
-    既没设 _ACCESS_TOKEN、token 表也为空时返回 True（本机测试/默认开放），
-    与改造前"服务端没配 token 就跳过校验"的行为一致。公网部署请 mint 并保留校验。
+    普通用户：不设 _ACCESS_TOKEN、不建 token 表 → 直接放行，用户无需任何 token。
+    运维增强：只有显式配置了 _ACCESS_TOKEN 或 RELAY_TOKEN_FILE 表文件时才校验，
+    供管理员 / 远程 peer / 机器人做可选的可吊销鉴权。滥用防护由强制群邀请码、
+    per-IP 限流、语音服务端身份计费承担（见本文件顶部说明）。
     """
     # 是否启用校验：设了 _ACCESS_TOKEN 或 token 表文件存在即启用。
     # 不能用"表里有 token"判断——把最后一个 token revoke 后表会变空，
@@ -470,6 +473,12 @@ async def _handle(ws: ServerConnection) -> None:
                 continue
             mtype = msg.get("type")
             if mtype == "join":
+                # per-IP 限流（方案1：无账号，靠 IP 层防滥用）
+                ok, why = ratelimit.allow_join(ws)
+                if not ok:
+                    await ws.send(json.dumps({"type": "error", "error": "rate-limited", "diagnosable": why}))
+                    await ws.close(code=4008)
+                    return
                 # token 校验：兼容旧共享 token + 一机一 token 表（见 _token_ok）
                 if not _token_ok(msg.get("token")):
                     await ws.send(json.dumps({"type": "error", "error": "unauthorized"}))
@@ -537,6 +546,7 @@ async def _handle(ws: ServerConnection) -> None:
                             _VOICE_GRACE_UNTIL.pop(conn, None)
                 _ROOMS[new_room][peer] = ws
                 _CONN_META[ws] = (new_room, peer, account)
+                ratelimit.acquire(ws)
                 room = new_room
                 _VOICE_GRACE_UNTIL.pop(ws, None)
                 if _is_voice_room(new_room):
@@ -576,6 +586,7 @@ async def _handle(ws: ServerConnection) -> None:
     except websockets.exceptions.ConnectionClosed:  # noqa: BLE001
         pass
     finally:
+        ratelimit.release(ws)
         # 连接断开:从房间移除并通知其他人
         meta = _CONN_META.pop(ws, None)
         _VOICE_BILL_AT.pop(ws, None)

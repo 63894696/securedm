@@ -9171,6 +9171,12 @@ function connectGroupWs(){
       gState.hasInvite=!!msg.has_invite;
       if(!gState.inviteKey) gState.inviteKey=(loadRoomInviteKeys()[gState.room]||'');
       if(gState.pendingInvite){gState.inviteKey=gState.pendingInvite;saveRoomInviteKey(gState.room,gState.pendingInvite);}
+      // 方案1：服务端为首入者(群主)下发新房间 invite 明文，自动记住，
+      // 这样群主点「复制邀请链接」即可带码发出，无需手填入门密钥。
+      if(msg.invite){
+        gState.inviteKey=msg.invite;
+        saveRoomInviteKey(gState.room, msg.invite);
+      }
       const keyEl=document.getElementById('gInviteKey');
       if(keyEl && gState.inviteKey && !keyEl.value) keyEl.value=gState.inviteKey;
       gState.muted=new Set(msg.muted||[]);
@@ -9278,8 +9284,8 @@ function connectGroupWs(){
         if(sub&&gState.uiBound) sub.textContent='中继令牌不匹配';
         if(!gState._authErrTold){
           gState._authErrTold=true;
-          appendGroupSys('错误:unauthorized — 本机中继令牌与服务器不匹配。请重新导入配对令牌后刷新页面(文字私信不受影响)。');
-          alert('进群失败:中继令牌不匹配(unauthorized)。\n请重新导入配对令牌后刷新页面再试。');
+          appendGroupSys('错误:unauthorized — 该中继启用了可选的运维令牌，本机令牌未被接受。普通部署无需令牌；若这是你自建的中继，请联系管理员获取令牌(文字私信不受影响)。');
+          alert('进群失败:中继令牌未被接受(unauthorized)。\n普通部署无需令牌；自建中继请联系管理员。');
         }
         return;
       }
@@ -9289,7 +9295,7 @@ function connectGroupWs(){
         setCtx('群 · '+(gState.room||'')+' · 需要入门密钥');
         if(!gState._inviteErrTold){
           gState._inviteErrTold=true;
-          appendGroupSys('此群需要入门密钥。请向群主索取后填入「群设置 → 入门密钥」再进。');
+          appendGroupSys('此群需要入门密钥。请向群主索取邀请链接(含房间与密钥)，粘贴到「+ 进群」的邀请链接框再进。');
         }
         return;
       }
@@ -9297,6 +9303,13 @@ function connectGroupWs(){
         appendGroupSys('错误:本群已满员('+(msg.max_members||'')+'),暂时无法加入。');
         gState.authFailed=true;
         clearTimeout(gState.reconnectTimer);
+        return;
+      }
+      if(msg.error==='rate-limited'){
+        // 服务端 per-IP 限流：停止重连，避免越刷越限
+        gState.authFailed=true;
+        clearTimeout(gState.reconnectTimer);
+        appendGroupSys('错误:'+(msg.diagnosable||'请求过于频繁，请稍后再试。'));
         return;
       }
       appendGroupSys('错误: '+(msg.error||msg.diagnosable||JSON.stringify(msg)));

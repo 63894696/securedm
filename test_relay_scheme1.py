@@ -1,0 +1,91 @@
+"""方案1（无账号、零配置）回归测试（2026-12-19）。
+
+覆盖：
+  - relay_ratelimit：join 频率 / 并发连接数 / 释放
+  - chatroom Room 默认 invite + 首入者放行判断
+  - 默认 token 校验开放（无 _ACCESS_TOKEN、无 token 表）
+"""
+from __future__ import annotations
+
+import importlib.util
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent
+
+
+def _load(name: str, fname: str, env: dict[str, str] | None = None):
+    td = tempfile.mkdtemp(prefix="scheme1_")
+    for k, v in (env or {}).items():
+        os.environ[k] = v
+    spec = importlib.util.spec_from_file_location(name, ROOT / fname)
+    mod = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class FakeWS:
+    def __init__(self, ip: str = "1.2.3.4"):
+        self.remote_address = (ip, 12345)
+
+
+# ---------- relay_ratelimit ----------
+def test_ratelimit_join_frequency():
+    rl = _load("_rl_freq", "relay_ratelimit.py",
+               {"RELAY_JOIN_WINDOW_SEC": "60", "RELAY_JOIN_MAX": "3", "RELAY_CONN_MAX_PER_IP": "100"})
+    ws = FakeWS("10.0.0.1")
+    for _ in range(3):
+        ok, why = rl.allow_join(ws)
+        assert ok is True
+    ok, why = rl.allow_join(ws)
+    assert ok is False and "频繁" in why
+    # 另一 IP 不受影响
+    assert rl.allow_join(FakeWS("10.0.0.2"))[0] is True
+
+
+def test_ratelimit_conn_cap_and_release():
+    rl = _load("_rl_conn", "relay_ratelimit.py",
+               {"RELAY_JOIN_WINDOW_SEC": "60", "RELAY_JOIN_MAX": "100", "RELAY_CONN_MAX_PER_IP": "2"})
+    a, b, c = FakeWS("10.0.0.3"), FakeWS("10.0.0.3"), FakeWS("10.0.0.3")
+    rl.acquire(a)
+    rl.acquire(b)
+    assert rl.allow_join(c)[0] is False  # 已达 2 连接
+    rl.release(a)
+    assert rl.allow_join(c)[0] is True   # 释放后可加入
+
+
+# ---------- 强制邀请码 ----------
+def test_room_auto_invite_and_founder():
+    # 用临时 token 表环境加载服务端，避免污染真实文件
+    with tempfile.TemporaryDirectory() as td:
+        os.environ["RELAY_TOKEN_FILE"] = str(Path(td) / "nonexistent.json")
+        os.environ["CHATROOM_STATE"] = "off"
+        chat = _load("_chat_invite", "chatroom_relay.py")
+        r = chat.Room("testroom")
+        assert r.invite, "新房应自动生成 invite"
+        assert len(r.invite) >= 8
+        # 首入者判断：无群主即 founder
+        assert not r.owner, "新房无群主"
+        # 保存/恢复后 invite 保留
+        data = r.to_json()
+        assert data["invite"] == r.invite
+
+
+def test_default_token_auth_open():
+    """方案1默认：无 _ACCESS_TOKEN、无 token 表 → 所有 token 放行。"""
+    with tempfile.TemporaryDirectory() as td:
+        os.environ["RELAY_TOKEN_FILE"] = str(Path(td) / "nonexistent.json")
+        sys.modules.pop("relay_tokens", None)
+        rt = _load("relay_tokens", "relay_tokens.py")
+        sys.modules["relay_tokens"] = rt
+        for name, fname in (("_ws_open", "ws_signal_server.py"), ("_chat_open", "chatroom_relay.py")):
+            srv = _load(name, fname)
+            srv._ACCESS_TOKEN = ""
+            assert srv._token_ok("") is True
+            assert srv._token_ok("anything") is True

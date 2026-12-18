@@ -1,6 +1,13 @@
-# 密信中继 token 部署说明（一机一 token，无账号）
+# 密信中继鉴权说明（普通用户零配置；token 为可选运维增强）
 
-## 背景
+> **重要（2026-12-19 方案1）**：普通用户**不需要任何 token**。
+> 中继默认完全开放（不设 `_ACCESS_TOKEN`、不建 token 表），
+> 滥用防护由「强制群邀请码 + per-IP 限流 + 语音额度」承担。
+> 下面的 `relay_tokens.py` 只在**运维需要可吊销鉴权**时启用
+> （例如给远程 peer / 机器人 / 自建中继签发），属可选增强，不是普通用户流程。
+> 方案决策见 `docs/securedm-relay-auth-reconsideration-2026-12-19.md`。
+
+## 背景（历史）
 
 公网中继（`ws_signal_server.py` 18810 / `chatroom_relay.py` 18811）
 原来只认服务器自己的 `l4_token`；每台客户端各自生成 token → 必然 401。
