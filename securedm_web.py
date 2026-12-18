@@ -6973,7 +6973,7 @@ _PAGE = r"""<!DOCTYPE html>
         <button type="button" onclick="groupSetInvite()" style="font-size:12px;padding:5px 10px;border-radius:6px;border:none;background:var(--acc);color:#fff;cursor:pointer">保存密码</button>
         <button type="button" onclick="copyGroupInviteLink()" style="font-size:12px;padding:5px 10px;border-radius:6px;border:1px solid var(--copper);color:var(--copper);background:#fff;cursor:pointer">复制邀请链接</button>
       </div>
-      <div id="gInviteLinkHint" style="font-size:11px;color:var(--dim);margin-top:6px;line-height:1.4;word-break:break-all">新群会自动生成入门密码并填在上面（用于将群名变成只有持链接者能进的密群），改口令直接编辑后点「保存密码」；想变回开放群：清空输入框再点「保存密码」。点「复制邀请链接」发给对方即可进群。</div>
+      <div id="gInviteLinkHint" style="font-size:11px;color:var(--dim);margin-top:6px;line-height:1.4;word-break:break-all">新群会自动生成入门密码并填在上面。① 保持密码：点「复制邀请链接」发给对方，对方粘贴链接即可进群（只输群名进不来）。改口令则编辑后点「保存密码」。② 变回开放群：清空输入框再点「保存密码」，之后对方直接输入群名就能进，无需发链接。</div>
     </div>
     <div style="margin-top:12px;font-size:11px;font-weight:600;color:var(--dim)">在场成员</div>
     <div id="gMemList" style="margin-top:4px"></div>
