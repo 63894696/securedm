@@ -729,7 +729,7 @@ def api_collab_get(room: str = "") -> dict[str, Any]:
     ]
     if lead_only:
         at_hint = (
-            "lead_only：仅领队或房间 closer 可向专家派活。"
+            "lead_only：仅领队或群 closer 可向专家派活。"
             + (" 可派：" + "、".join(dispatchable[:6]) if dispatchable else " 先登记 worker/advisor/reviewer 席位。")
         )
     else:
@@ -832,7 +832,7 @@ def _seat_llm_review_note(task: dict[str, Any], *, seat: dict[str, Any]) -> tupl
     arts = task.get("artifacts") if isinstance(task.get("artifacts"), list) else []
     last = arts[-1] if arts and isinstance(arts[-1], dict) else {}
     prompt = (
-        "你是密信房间 closer/领队。根据任务与产物写一句验收结论。\n"
+        "你是密信群 closer/领队。根据任务与产物写一句验收结论。\n"
         "只输出一行：对得上写「已核对：…」，对不上写「未通过：…」。不要其它前缀。\n\n"
         f"目标：{task.get('goal') or ''}\n"
         f"验收标准：{task.get('acceptance') or ''}\n"
@@ -916,7 +916,7 @@ def api_collab_set(req: dict[str, Any] | None = None) -> dict[str, Any]:
     if action in ("seat_test_endpoint", "test_endpoint", "test_seat_llm"):
         return _seat_test_endpoint(req)
     if action in ("seat_apply_presets", "apply_presets", "apply_production_seats"):
-        # A1：一键登记生产 Agent + 人席；可选把当前房 closer 设为人席
+        # A1：一键登记生产 Agent + 人席；可选把当前群 closer 设为人席
         from securedm_seat_presets import human_seats, production_seats  # noqa: PLC0415
 
         tier = str(req.get("tier") or "smoke").strip() or "smoke"
@@ -964,7 +964,7 @@ def api_collab_set(req: dict[str, Any] | None = None) -> dict[str, Any]:
             "room": room or None,
             "policy": policy_out,
         }, diagnosable=f"已登记 {ok_n}/{len(applied)} 个预设席位"
-           + (f"；房间 closer={closer}" if room and closer else ""))
+           + (f"；群 closer={closer}" if room and closer else ""))
     if action in ("seat_apply_backup", "apply_backup", "apply_aihubmix_backup"):
         # C3：仅 AIHubMix 备用席；不进生产一键、不改 closer
         from securedm_seat_presets import backup_aihubmix_seats, backup_hint_zh  # noqa: PLC0415
@@ -1223,7 +1223,7 @@ def api_collab_set(req: dict[str, Any] | None = None) -> dict[str, Any]:
         if not force and decision == "accept" and ("未通过" in note or note.lower().startswith("reject")):
             decision = "reject"
         if not actor:
-            # 优先房间 closer，否则 human-alice，否则 reviewer 本人
+            # 优先群 closer，否则 human-alice，否则 reviewer 本人
             pol = collab.load_mention_policy(room)
             actor = str((pol or {}).get("closer_seat_id") or "").strip() or "human-alice"
         res = collab.review_task(
@@ -1513,7 +1513,7 @@ def _group_oneshot(
         return _err("group_error", errors[0])
     if joined is None:
         return _err("group_timeout", f"加入 {room} 超时({url})")
-    # 明文摘要供 agent 阅读(v1 房间正文在 body.text)
+    # 明文摘要供 agent 阅读(v1 群正文在 body.text)
     plain = []
     for m in history:
         body = m.get("body") or {}
@@ -1947,7 +1947,7 @@ def _seat_wake_worker(ev: dict[str, Any], seat_id: str) -> None:
         )
         return
 
-    # 领队 / 房间 closer：工具环（说需求→拍板→继续）
+    # 领队 / 群 closer：工具环（说需求→拍板→继续）
     closer_id = str((collab.resolve_room_closer(room).get("output") or {}).get("seat_id") or "")
     is_lead = slot == "lead" or (closer_id and seat_id == closer_id)
     if is_lead and kind in ("mention", "human_gate_resolved"):
@@ -5425,7 +5425,7 @@ def api_open_api_catalog() -> dict[str, Any]:
             "note": (
                 "席位登记后 @别名 会解析并推送 kind=mention 事件;"
                 "events 可带 for_seat/for_slot;get_pack_rules 拉默认可替换编排卡规则;"
-                "派活可开房间任务线程；产物用 task_add_artifact，"
+                "派活可开群任务线程；产物用 task_add_artifact，"
                 "closer 用 task_review=accept（验收前须有产物或验收说明），"
                 "task_review=reject 退回返工，blocker 用 task_add_blocker。"
             ),
@@ -6529,7 +6529,7 @@ _PAGE = r"""<!DOCTYPE html>
   header{padding:8px 12px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:10px;background:rgba(251,248,241,.94);color:var(--txt);min-height:44px}
   header .dot{width:8px;height:8px;border-radius:50%;background:var(--ok);flex:none}
   header h1{font-size:16px;margin:0;font-weight:600;color:var(--copper);letter-spacing:.06em;flex:none;font-family:var(--font-brand)}
-  /* 房间名/密钥/路径等易混字符:等宽 + 斜杠零(字体支持时) */
+  /* 群名/密钥/路径等易混字符:等宽 + 斜杠零(字体支持时) */
   input,textarea,select,code,#inviteLink,#acceptLink,#groupRoom,#groupInvite,#gInviteKey,#ringtonePath{font-family:var(--font-mono);font-variant-numeric:slashed-zero}
   header .ctx{flex:1;min-width:0;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:5px 10px;font:12px/1.3 var(--font-mono);color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   header .st{margin-left:0;font-size:11px;color:var(--dim);flex:none;max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -6817,7 +6817,7 @@ _PAGE = r"""<!DOCTYPE html>
       </div>
       <div id="taskRailList"></div>
     </div>
-    <div id="msgs"><div id="empty"><div>选择左侧会话开始</div><div style="font-size:12px">私信：邀请/添加 · 群聊：点「+ 群」加入房间</div><div style="font-size:12px;margin-top:10px"><button type="button" onclick="openCollabGuide()" style="background:transparent;border:none;color:var(--teal);cursor:pointer;padding:0;font:inherit;text-decoration:underline">协作入门：接入 Agent 与 @ 派活</button></div></div></div>
+    <div id="msgs"><div id="empty"><div>选择左侧会话开始</div><div style="font-size:12px">私信：邀请/添加 · 群聊：点「+ 群」加入群</div><div style="font-size:12px;margin-top:10px"><button type="button" onclick="openCollabGuide()" style="background:transparent;border:none;color:var(--teal);cursor:pointer;padding:0;font:inherit;text-decoration:underline">协作入门：接入 Agent 与 @ 派活</button></div></div></div>
     <div id="replyBar"><span class="rb-lab">引用</span><span class="rb-txt" id="replyBarTxt"></span><button type="button" onclick="clearReply()" title="取消引用">✕</button></div>
     <div id="composer">
       <select id="ttlSel" title="阅后即焚(SimpleX):双方气泡都会标「阅后即焚」。发送方从发出起倒计时;接收方打开会话后才开始倒计时。防不住截图。" style="background:var(--panel);border:1px solid var(--line);color:var(--dim);border-radius:8px;padding:0 6px;font-size:12px" onchange="persistTtlPref()">
@@ -6900,10 +6900,10 @@ _PAGE = r"""<!DOCTYPE html>
 </div>
 <div id="inviteModal"><div class="box"><b id="inviteTitle">一次性邀请链接</b><div style="font-size:12px;color:var(--dim);margin:6px 0" id="inviteDesc">发给对方,在其 SimpleX/SecureDM 里"通过链接连接"接受即建立 E2E 联系</div><div style="display:flex;gap:14px;font-size:12.5px;color:var(--dim);margin-bottom:8px;flex-wrap:wrap"><label style="display:flex;align-items:center;gap:4px;cursor:pointer"><input type="radio" name="invKind" value="once" checked onchange="genInvite()">一次性(私聊)</label><label style="display:flex;align-items:center;gap:4px;cursor:pointer"><input type="radio" name="invKind" value="anon" onchange="genInvite()">匿名一次性</label><label style="display:flex;align-items:center;gap:4px;cursor:pointer"><input type="radio" name="invKind" value="long" onchange="genInvite()">长期有效(公共二维码)</label></div><textarea id="inviteLink" readonly></textarea><div style="display:flex;justify-content:center;margin:10px 0"><canvas id="inviteQr" width="240" height="240" style="background:#fff;border-radius:8px;padding:6px"></canvas></div><div id="inviteQrMsg" style="display:none;font-size:12px;color:var(--warn);text-align:center;margin-bottom:8px">链接过长,请复制粘贴</div><button onclick="copyInvite()">复制</button> <button onclick="closeInvite()">关闭</button></div></div>
 <div id="acceptModal"><div class="box"><b>添加联系人</b><div style="font-size:12px;color:var(--dim);margin:6px 0">粘贴对方发给你的一次性邀请链接(对方点「+ 邀请」生成的)</div><textarea id="acceptLink" placeholder="粘贴邀请链接,例如 simplex://… 或 https://simplex.chat/invitation#…"></textarea><button id="acceptGoBtn" onclick="doAccept()">连接</button> <button onclick="closeAccept()" style="background:var(--soft);color:var(--soft-ink)">取消</button></div></div>
-<div id="groupModal"><div class="box"><b>群聊</b><div style="font-size:12px;color:var(--dim);margin:6px 0">填房间名和昵称即可；也可粘贴邀请链接（mixin://g/房间名#k=密钥）。每群最多 <b id="groupMaxHint">30</b> 人；有人在时后进可拉历史；<b>全员离开后消息会清空</b>。</div>
+<div id="groupModal"><div class="box"><b>群聊</b><div style="font-size:12px;color:var(--dim);margin:6px 0">填群名和昵称即可；也可粘贴邀请链接（mixin://g/群名#k=密钥）。每群最多 <b id="groupMaxHint">30</b> 人；有人在时后进可拉历史；<b>全员离开后消息会清空</b>。</div>
   <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px">
-    <input id="groupLinkPaste" placeholder="粘贴邀请链接（可选，自动拆出房间名与密钥）" style="background:#fff;border:1px solid var(--line);border-radius:8px;padding:8px;font-size:13px" oninput="parseGroupInvitePaste()">
-    <input id="groupRoom" placeholder="房间名(如 lobby，最多32字)" value="lobby" maxlength="32" style="background:#fff;border:1px solid var(--line);border-radius:8px;padding:8px;font-size:13px">
+    <input id="groupLinkPaste" placeholder="粘贴邀请链接（可选，自动拆出群名与密钥）" style="background:#fff;border:1px solid var(--line);border-radius:8px;padding:8px;font-size:13px" oninput="parseGroupInvitePaste()">
+    <input id="groupRoom" placeholder="群名(如 lobby，最多32字)" value="lobby" maxlength="32" style="background:#fff;border:1px solid var(--line);border-radius:8px;padding:8px;font-size:13px">
     <input id="groupName" placeholder="你在群里的显示名(最多24字)" maxlength="24" style="background:#fff;border:1px solid var(--line);border-radius:8px;padding:8px;font-size:13px">
     <input id="groupInvite" placeholder="入门密钥(可选；留空=无密码，最多64字)" maxlength="64" style="background:#fff;border:1px solid var(--line);border-radius:8px;padding:8px;font-size:13px">
   </div>
@@ -6922,13 +6922,13 @@ _PAGE = r"""<!DOCTYPE html>
         <b style="color:var(--teal)">活跃任务讲解</b>
         <button type="button" onclick="openCollabGuide('tasks')" style="font-size:10px;padding:2px 7px;border-radius:5px;border:1px solid var(--teal);color:var(--teal);background:#fff;cursor:pointer">入门步骤</button>
       </div>
-          <b>两次交互</b>：① <code>@领队</code> / <code>@参谋</code> / <code>@专家</code> 都会开任务（存本机，不跟群聊一起空房清空）。② 大方案待拍板后点「拍板」。单条可「删除」；「清已结束」清磁盘残留；「清本房」清空本房任务。<b>不是</b>设置里的「一键清空本地库」（那是身份/私信库）。
+          <b>两次交互</b>：① <code>@领队</code> / <code>@参谋</code> / <code>@专家</code> 都会开任务（存本机，不跟群聊一起空群清空）。② 大方案待拍板后点「拍板」。单条可「删除」；「清已结束」清磁盘残留；「清本群」清空本群任务。<b>不是</b>设置里的「一键清空本地库」（那是身份/私信库）。
       <details id="gTaskHelpDetails">
         <summary>按钮点了 / 不点有什么区别</summary>
         <ul>
           <li><b>拍板 / 需修改</b>：第二次交互；同意或写下改法后领队继续。</li>
           <li><b>删除</b>：从本机任务库抹掉这条，群顶栏立刻消失。</li>
-          <li><b>清已结束 / 清本房</b>：批量释放任务磁盘；不碰密信身份库。</li>
+          <li><b>清已结束 / 清本群</b>：批量释放任务磁盘；不碰密信身份库。</li>
           <li><b>补验收 / 记产物 / 验收 / DS审 / 阻塞</b>：证据与收口；悬停有更细说明。</li>
         </ul>
       </details>
@@ -6938,8 +6938,8 @@ _PAGE = r"""<!DOCTYPE html>
           <div style="font-size:12px;font-weight:600;color:var(--txt)">活跃任务 <span id="gTaskCount" style="font-weight:400;color:var(--dim)"></span></div>
           <div style="display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end">
             <button type="button" onclick="openTaskHelp(true)" style="font-size:10px;padding:2px 7px;border-radius:5px;border:1px solid var(--teal);color:var(--teal);background:#fff;cursor:pointer" title="滚到上方讲解并展开按钮说明">讲解</button>
-            <button type="button" onclick="clearRoomTasks('closed')" style="font-size:10px;padding:2px 7px;border-radius:5px;border:1px solid var(--line);background:#fff;color:var(--dim);cursor:pointer" title="已验收/已取消仍占本地磁盘；从本房抹掉它们。不等于清空密信身份库">清已结束</button>
-            <button type="button" onclick="clearRoomTasks('all')" style="font-size:10px;padding:2px 7px;border-radius:5px;border:1px solid var(--bad);color:var(--bad);background:#fff;cursor:pointer" title="删除本房全部任务（含进行中）">清本房</button>
+            <button type="button" onclick="clearRoomTasks('closed')" style="font-size:10px;padding:2px 7px;border-radius:5px;border:1px solid var(--line);background:#fff;color:var(--dim);cursor:pointer" title="已验收/已取消仍占本地磁盘；从本群抹掉它们。不等于清空密信身份库">清已结束</button>
+            <button type="button" onclick="clearRoomTasks('all')" style="font-size:10px;padding:2px 7px;border-radius:5px;border:1px solid var(--bad);color:var(--bad);background:#fff;cursor:pointer" title="删除本群全部任务（含进行中）">清本群</button>
             <button type="button" onclick="loadGroupCollabPanel()" style="font-size:10px;padding:2px 7px;border-radius:5px;border:1px solid var(--line);background:#fff;color:var(--dim);cursor:pointer">刷新</button>
           </div>
         </div>
@@ -6959,21 +6959,21 @@ _PAGE = r"""<!DOCTYPE html>
           <select id="gCloserSel" style="flex:1;min-width:100px;font-size:12px;padding:4px 6px;border-radius:6px;border:1px solid var(--line);background:#fff"></select>
           <span style="font-size:11px;color:var(--dim)">审查</span>
           <select id="gReviewerSel" style="flex:1;min-width:100px;font-size:12px;padding:4px 6px;border-radius:6px;border:1px solid var(--line);background:#fff"></select>
-          <span style="font-size:11px;color:var(--dim)">房间流程</span>
-          <select id="gRoomPackSel" style="flex:1;min-width:120px;font-size:12px;padding:4px 6px;border-radius:6px;border:1px solid var(--line);background:#fff" title="本房流程图"></select>
+          <span style="font-size:11px;color:var(--dim)">群流程</span>
+          <select id="gRoomPackSel" style="flex:1;min-width:120px;font-size:12px;padding:4px 6px;border-radius:6px;border:1px solid var(--line);background:#fff" title="本群流程图"></select>
         </div>
-        <button type="button" id="gCollabSaveRoles" onclick="saveGroupCollabRoles()" style="font-size:12px;padding:5px 10px;border-radius:6px;border:none;background:var(--acc);color:#fff;cursor:pointer">保存房间角色</button>
+        <button type="button" id="gCollabSaveRoles" onclick="saveGroupCollabRoles()" style="font-size:12px;padding:5px 10px;border-radius:6px;border:none;background:var(--acc);color:#fff;cursor:pointer">保存群角色</button>
         <div id="gCollabMsg" style="font-size:11px;color:var(--dim);margin-top:6px;min-height:14px"></div>
       </div>
     </div>
     <div id="gOwnerTools" style="display:none;margin-top:12px;padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--soft)">
-      <div style="font-size:12px;color:var(--dim);margin-bottom:6px">群主 · 入门密码 <span id="gInviteState"></span></div>
+      <div style="font-size:12px;color:var(--dim);margin-bottom:6px">群主 · 入门密码（新群自动生成，可改） <span id="gInviteState"></span></div>
       <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
         <input id="gInviteKey" placeholder="入门密码(清空后点保存=取消密码)" maxlength="64" style="flex:1;min-width:120px;background:#fff;border:1px solid var(--line);border-radius:6px;padding:6px 8px;font-size:12px">
         <button type="button" onclick="groupSetInvite()" style="font-size:12px;padding:5px 10px;border-radius:6px;border:none;background:var(--acc);color:#fff;cursor:pointer">保存密码</button>
         <button type="button" onclick="copyGroupInviteLink()" style="font-size:12px;padding:5px 10px;border-radius:6px;border:1px solid var(--copper);color:var(--copper);background:#fff;cursor:pointer">复制邀请链接</button>
       </div>
-      <div id="gInviteLinkHint" style="font-size:11px;color:var(--dim);margin-top:6px;line-height:1.4;word-break:break-all">有密码：保存后复制邀请链接发给对方。取消密码：清空输入框再点「保存密码」。无密码群也可复制链接。</div>
+      <div id="gInviteLinkHint" style="font-size:11px;color:var(--dim);margin-top:6px;line-height:1.4;word-break:break-all">新群会自动生成入门密码并填在上面（用于将群名变成只有持链接者能进的密群），改口令直接编辑后点「保存密码」；想变回开放群：清空输入框再点「保存密码」。点「复制邀请链接」发给对方即可进群。</div>
     </div>
     <div style="margin-top:12px;font-size:11px;font-weight:600;color:var(--dim)">在场成员</div>
     <div id="gMemList" style="margin-top:4px"></div>
@@ -7134,18 +7134,18 @@ _PAGE = r"""<!DOCTYPE html>
   </label>
   <label style="display:flex;align-items:flex-start;gap:8px;font-size:13px;margin-bottom:8px;cursor:pointer">
     <input type="checkbox" id="collabLeadOnly" onchange="saveCollabPolicy()" style="margin-top:3px">
-    <span>仅领队/房间 closer 可向专家派活<br><span style="font-size:11px;color:var(--dim)">slot=lead 或房间指定的 closer 席位才能 @ 其它 agent</span></span>
+    <span>仅领队/群 closer 可向专家派活<br><span style="font-size:11px;color:var(--dim)">slot=lead 或群指定的 closer 席位才能 @ 其它 agent</span></span>
   </label>
   <div id="collabRoomRoles" style="display:none;margin:0 0 10px;padding:10px;border:1px solid var(--soft-line);border-radius:8px;background:#fff">
-    <div style="font-size:12px;color:var(--dim);margin-bottom:6px">当前群房间角色 · <span id="collabRoomName"></span></div>
+    <div style="font-size:12px;color:var(--dim);margin-bottom:6px">当前群群角色 · <span id="collabRoomName"></span></div>
     <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:6px">
       <span style="font-size:12px;color:var(--dim)">closer</span>
       <select id="collabCloserSel" style="flex:1;min-width:140px;background:#fff;border:1px solid var(--soft-line);border-radius:8px;padding:6px 8px;font-size:12px"></select>
       <span style="font-size:12px;color:var(--dim)">审查席</span>
       <select id="collabReviewerSel" style="flex:1;min-width:140px;background:#fff;border:1px solid var(--soft-line);border-radius:8px;padding:6px 8px;font-size:12px"></select>
-      <span style="font-size:12px;color:var(--dim)">房间流程</span>
-      <select id="collabRoomPackSel" style="flex:1;min-width:140px;background:#fff;border:1px solid var(--soft-line);border-radius:8px;padding:6px 8px;font-size:12px" title="本房使用的流程图（与上方活动流程相同即可）"></select>
-      <button type="button" onclick="saveCollabRoomRoles()" style="background:var(--acc);border:none;color:#fff;padding:6px 10px;border-radius:8px;cursor:pointer">保存房间角色</button>
+      <span style="font-size:12px;color:var(--dim)">群流程</span>
+      <select id="collabRoomPackSel" style="flex:1;min-width:140px;background:#fff;border:1px solid var(--soft-line);border-radius:8px;padding:6px 8px;font-size:12px" title="本群使用的流程图（与上方活动流程相同即可）"></select>
+      <button type="button" onclick="saveCollabRoomRoles()" style="background:var(--acc);border:none;color:#fff;padding:6px 10px;border-radius:8px;cursor:pointer">保存群角色</button>
     </div>
     <div id="collabCloserHint" style="font-size:11px;color:var(--dim);line-height:1.4"></div>
   </div>
@@ -7160,7 +7160,7 @@ _PAGE = r"""<!DOCTYPE html>
   <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:8px">
     <input id="collabSeatId" placeholder="seat_id" style="width:100px;background:#fff;border:1px solid var(--soft-line);border-radius:8px;padding:7px 8px;font-size:12px">
     <input id="collabSeatName" placeholder="显示名" style="width:90px;background:#fff;border:1px solid var(--soft-line);border-radius:8px;padding:7px 8px;font-size:12px">
-    <select id="collabSeatKind" style="background:#fff;border:1px solid var(--soft-line);border-radius:8px;padding:7px 8px;font-size:12px" title="人席不轮询、不可被 @ 派活；可作房间 closer">
+    <select id="collabSeatKind" style="background:#fff;border:1px solid var(--soft-line);border-radius:8px;padding:7px 8px;font-size:12px" title="人席不轮询、不可被 @ 派活；可作群 closer">
       <option value="agent">agent</option>
       <option value="human">human</option>
     </select>
@@ -7481,7 +7481,7 @@ async function refresh(){
   const shown=localName||s.output.active_user||'me';
   // 顶栏只显示身份+已连接。信令 WS 会断线重连,勿把 ✓/✗ 刷进顶栏(否则与 refresh 打架来回跳)。
   setSt(shown+((typeof LANG!=='undefined' && LANG==='en')?' · connected':' · 已连接'),true);
-  window._activeUser = shown;  // WS 房间命名用(各浏览器可不同)
+  window._activeUser = shown;  // WS 群命名用(各浏览器可不同)
   if(typeof gState!=='undefined' && gState) gState.displayName=shown;
   loadContacts();
 }
@@ -7711,7 +7711,7 @@ function handleGroupInviteClick(link){
   const nameEl=document.getElementById('groupName');
   if(nameEl && !(nameEl.value||'').trim()) nameEl.value=window._activeUser||'';
   const msg=document.getElementById('groupMsg');
-  if(msg){ msg.style.color='var(--ok)'; msg.textContent=p.key?'已填入房间与密钥，确认昵称后点「进入群聊」':'已填入房间（开放房），确认昵称后点「进入群聊」'; }
+  if(msg){ msg.style.color='var(--ok)'; msg.textContent=p.key?'已填入群与密钥，确认昵称后点「进入群聊」':'已填入群（开放群），确认昵称后点「进入群聊」'; }
 }
 function onMsgLinkClick(ev){
   const a=ev.target&&ev.target.closest?ev.target.closest('a[data-open]'):null;
@@ -8165,7 +8165,7 @@ function buildGroupInviteLink(room, key){
 function parseGroupInviteLink(raw){
   const s=String(raw||'').trim();
   if(!s) return null;
-  // mixin://g/room#k=key  |  mixin://g/room?k=key  |  /g/room#k=  |  纯房间名
+  // mixin://g/room#k=key  |  mixin://g/room?k=key  |  /g/room#k=  |  纯群名
   let room='', key='';
   try{
     if(/^mixin:\/\/g\//i.test(s) || /^https?:\/\//i.test(s) || s.startsWith('/g/')){
@@ -8204,7 +8204,7 @@ function parseGroupInvitePaste(){
   if(roomEl) roomEl.value=p.room;
   if(invEl) invEl.value=p.key||'';
   const msg=document.getElementById('groupMsg');
-  if(msg){msg.style.color='var(--ok)';msg.textContent=p.key?'已解析房间与入门密钥':'已解析房间（开放房）';}
+  if(msg){msg.style.color='var(--ok)';msg.textContent=p.key?'已解析群与入门密钥':'已解析群（开放群）';}
 }
 function loadRoomInviteKeys(){try{return JSON.parse(localStorage.getItem('chatroom_invite_keys')||'{}');}catch(e){return{};}}
 function saveRoomInviteKey(room,key){
@@ -8234,7 +8234,7 @@ async function joinGroupFromModal(){
   document.getElementById('groupName').value=name;
   document.getElementById('groupInvite').value=invite;
   const msg=document.getElementById('groupMsg');
-  if(!room||!name){msg.textContent='房间名与显示名都要填（或先粘贴邀请链接）';msg.style.color='var(--bad)';return;}
+  if(!room||!name){msg.textContent='群名与显示名都要填（或先粘贴邀请链接）';msg.style.color='var(--bad)';return;}
   msg.textContent='连接中…';msg.style.color='var(--dim)';
   try{
     await ensureGroupIdentity();
@@ -8357,9 +8357,9 @@ async function loadGroupCollabPanel(){
       const rpid=o.resolved_pack_id||o.active_pack_id||'';
       const src=o.pack_source||'hub';
       if(noSeats){
-        sum.innerHTML='Pack <b>'+esc(rpid)+'</b>'+(src==='room'?'（房间）':'（hub）')+' · 尚未登记席位';
+        sum.innerHTML='Pack <b>'+esc(rpid)+'</b>'+(src==='room'?'（群）':'（hub）')+' · 尚未登记席位';
       }else{
-        sum.innerHTML='Pack <b>'+esc(rpid)+'</b>'+(src==='room'?' · 房间卡':' · hub')
+        sum.innerHTML='Pack <b>'+esc(rpid)+'</b>'+(src==='room'?' · 群卡':' · hub')
           +(pol.lead_only_agent_dispatch?' · lead_only':'')
           +'<br><span style="font-size:11px">@派活；不同「目标:」可并行；阻塞点「解阻」。正文写「新开任务」强制新开。</span>';
       }
@@ -8417,7 +8417,7 @@ function _taskChipHtml(t){
 }
 const _TASK_ACT_TIPS={
   acceptance:'补验收：写下「怎样算做成」（可核对的结果）。不点也能聊；但正式验收前通常要有标准。',
-  accept:'验收：由房间 closer / 领队正式收口。需已有产物或填写验收说明；派活对象不能自己验自己。不点则任务一直挂着。',
+  accept:'验收：由群 closer / 领队正式收口。需已有产物或填写验收说明；派活对象不能自己验自己。不点则任务一直挂着。',
   llm_accept:'DS审：用领队端点（如 DeepSeek）先写一句验收结论，再尝试落库。可选手动验收的辅助，不是群主专属。',
   artifact:'记产物：登记交付摘要 + 如何核对。口头「做完了」不算；验收通常要求有产物或验收说明。',
   blocker:'阻塞：记下挡验收的原因，任务进阻塞。有 blocker 时验收会被卡住（除非带说明强行过）。',
@@ -8554,7 +8554,7 @@ function _myCollabSeatId(){
   return '';
 }
 function _roomHumanCloserSeatId(){
-  /* 房间已指定 closer 且为人席时，点验收即视为该 closer 操作（不必显示名正好等于席位名） */
+  /* 群已指定 closer 且为人席时，点验收即视为该 closer 操作（不必显示名正好等于席位名） */
   const o=_collabCache||{};
   const rc=o.room_closer||{};
   let sid=String(rc.seat_id||(o.mention_policy||{}).closer_seat_id||'').trim();
@@ -8646,7 +8646,7 @@ async function groupTaskAct(act,taskId){
   }else if(act==='accept'){
     let actorNow=actor;
     if(!actorNow){
-      if(!confirm('还没有可用的人席/房间 closer，验收可能被门禁拒绝。\n\n确定：一键登记生产席位并继续\n取消：放弃本次验收')) return;
+      if(!confirm('还没有可用的人席/群 closer，验收可能被门禁拒绝。\n\n确定：一键登记生产席位并继续\n取消：放弃本次验收')) return;
       const bound=await ensureHumanSeatForAccept();
       actorNow=_acceptActorSeatId()||bound||'';
       if(!actorNow){
@@ -8660,7 +8660,7 @@ async function groupTaskAct(act,taskId){
   }else if(act==='llm_accept'){
     let actorNow=actor;
     if(!actorNow){
-      if(!confirm('还没有可用的人席/房间 closer。\n\n确定：一键登记生产席位后继续 DS审\n取消：放弃')) return;
+      if(!confirm('还没有可用的人席/群 closer。\n\n确定：一键登记生产席位后继续 DS审\n取消：放弃')) return;
       const bound=await ensureHumanSeatForAccept();
       actorNow=_acceptActorSeatId()||bound||'';
       if(!actorNow){
@@ -8762,7 +8762,7 @@ function groupSetInvite(){
   const key=_clipStr(((document.getElementById('gInviteKey')||{}).value||'').trim(), GROUP_LIMITS.invite);
   const el=document.getElementById('gInviteKey'); if(el) el.value=key;
   if(!key && gState.hasInvite){
-    if(!confirm('清空密码并保存后，任何人都能用房间名进入。确定取消入门密码？'))return;
+    if(!confirm('清空密码并保存后，任何人都能用群名进入。确定取消入门密码？'))return;
   }
   gState.inviteKey=key;
   saveRoomInviteKey(gState.room, key);
@@ -8798,7 +8798,7 @@ function setGroupRoomTitle(room){
   const title=document.getElementById('chatTitle');
   if(!title) return;
   const r=_clipStr(room||gState.room||'', GROUP_LIMITS.room);
-  const tip=t('房间内无人后约30秒清空历史消息');
+  const tip=t('群内无人后约30秒清空历史消息');
   const clear=t('全员离开后清空');
   const head=(typeof LANG!=='undefined' && LANG==='en') ? 'Group · ' : '群 · ';
   title.innerHTML=head+esc(r)+'<span class="room-hint" title="'+esc(tip)+'">· '+esc(clear)+'</span>';
@@ -9127,19 +9127,19 @@ function connectGroupWs(){
   const room=gState.room;
   if(!room||!gState.id)return;
   if(!_sessionLeader || gState.replaced)return;
-  // 同房已 OPEN:只增量拉历史+副标题(勿 since=0 全量刷屏)
+  // 同群已 OPEN:只增量拉历史+副标题(勿 since=0 全量刷屏)
   if(gState.ws&&gState.ws.readyState===1&&gState.wsRoom===room){
     setGroupConnectedSub();
     requestGroupHistory(_gvLocalHistoryHigh());
     setCtx('群 · '+room+' · 已连');
     return;
   }
-  // 同房正在 CONNECTING:等 onopen,勿再 new 一条把旧回调弄乱
+  // 同群正在 CONNECTING:等 onopen,勿再 new 一条把旧回调弄乱
   if(gState.ws&&gState.ws.readyState===0&&gState.pendingRoom===room){
     setCtx('群 · '+room+' · 连接中');
     return;
   }
-  // 换房 / 半开连接:丢掉旧 socket 再连
+  // 换群 / 半开连接:丢掉旧 socket 再连
   if(gState.ws) _closeGroupWs(false);
   const url=chatroomWsUrl();
   const gen=++gState.connGen;
@@ -9171,7 +9171,7 @@ function connectGroupWs(){
       gState.hasInvite=!!msg.has_invite;
       if(!gState.inviteKey) gState.inviteKey=(loadRoomInviteKeys()[gState.room]||'');
       if(gState.pendingInvite){gState.inviteKey=gState.pendingInvite;saveRoomInviteKey(gState.room,gState.pendingInvite);}
-      // 方案1：服务端为首入者(群主)下发新房间 invite 明文，自动记住，
+      // 方案1：服务端为首入者(群主)下发新群 invite 明文，自动记住，
       // 这样群主点「复制邀请链接」即可带码发出，无需手填入门密钥。
       if(msg.invite){
         gState.inviteKey=msg.invite;
@@ -9212,7 +9212,7 @@ function connectGroupWs(){
           const en=(typeof LANG!=='undefined' && LANG==='en');
           appendGroupSys(en
             ?('Synced '+added+' history messages (includes earlier chat; relay keeps ~500)')
-            :('已同步历史 '+added+' 条(含进房前的发言;中继约保留最近 500 条)'));
+            :('已同步历史 '+added+' 条(含进群前的发言;中继约保留最近 500 条)'));
           gState.historyAnnounced=true;
           setGroupConnectedSub((typeof LANG!=='undefined' && LANG==='en')?('History to #'+gState.lastSeq):('历史至 #'+gState.lastSeq));
         }else if(!before && !gState.historyAnnounced){
@@ -9240,7 +9240,7 @@ function connectGroupWs(){
     }else if(msg.type==='owner-changed'){
       gState.owner=msg.owner||'';
       if(!gState.owner){
-        appendGroupSys('群主已释放'+(msg.reason==='released'?'（可重新进房成为群主）':''));
+        appendGroupSys('群主已释放'+(msg.reason==='released'?'（可重新进群成为群主）':''));
       }else{
         const me=gState.id&&gState.owner===gState.id.user_id;
         appendGroupSys((msg.display_name||msg.owner)+(me?'（你）':'')+' 成为群主'+(msg.reason==='left'?'（前任离开）':''));
@@ -9295,7 +9295,7 @@ function connectGroupWs(){
         setCtx('群 · '+(gState.room||'')+' · 需要入门密钥');
         if(!gState._inviteErrTold){
           gState._inviteErrTold=true;
-          appendGroupSys('此群需要入门密钥。请向群主索取邀请链接(含房间与密钥)，粘贴到「+ 进群」的邀请链接框再进。');
+          appendGroupSys('此群需要入门密钥。请向群主索取邀请链接(含群与密钥)，粘贴到「+ 进群」的邀请链接框再进。');
         }
         return;
       }
@@ -9354,7 +9354,7 @@ async function openGroupChat(room){
   if(switching){ persistDraft(); clearReply(); toggleChatSearch(false); }
   gState.joinBurst=0;
   gState.room=room;gState.uiBound=true;
-  // 仅换房间才清空历史去重;断线重进同一群不得清,否则会反复「已加入/同步历史」
+  // 仅换群间才清空历史去重;断线重进同一群不得清,否则会反复「已加入/同步历史」
   if(roomChanged){
     gState.msgIds=new Set();
     gState.members={};
@@ -9491,10 +9491,10 @@ async function clearRoomTasks(mode){
   if(!room){ if(msg) msg.textContent='未在群中'; return; }
   const m=String(mode||'closed');
   const tip=m==='all'
-    ?'清除本房全部任务（含进行中）？只动任务库，不清空密信身份/私信。'
+    ?'清除本群全部任务（含进行中）？只动任务库，不清空密信身份/私信。'
     :(m==='active'
-      ?'清除本房全部活跃任务？'
-      :'清除本房已验收/已取消任务（它们已不在顶栏，但仍占本地磁盘）？');
+      ?'清除本群全部活跃任务？'
+      :'清除本群已验收/已取消任务（它们已不在顶栏，但仍占本地磁盘）？');
   if(!confirm(tip)) return;
   const r=await api('/dm/api/collab',{method:'POST',body:JSON.stringify({action:'task_clear_room',room,mode:m})});
   if(msg){
@@ -9771,7 +9771,7 @@ async function loadCollabSettings(){
       } else { rr.style.display='none'; }
     }
     if(m){ m.style.color='var(--dim)'; m.textContent='当前流程 '+(o.active_pack_id||'')+' · 席位 '+(o.seats||[]).length
-      +(room&&o.resolved_pack_id&&o.resolved_pack_id!==o.active_pack_id?(' · 本房 '+o.resolved_pack_id):''); }
+      +(room&&o.resolved_pack_id&&o.resolved_pack_id!==o.active_pack_id?(' · 本群 '+o.resolved_pack_id):''); }
   }catch(e){ if(m){m.style.color='var(--bad)';m.textContent=String(e);} }
 }
 function renderFlowGallery(o){
@@ -9981,7 +9981,7 @@ async function saveCollabPolicy(){
 async function saveCollabRoomRoles(){
   const m=document.getElementById('collabMsg');
   const room=(cur&&cur.kind==='group'&&cur.room)?cur.room:'';
-  if(!room){ if(m){m.style.color='var(--bad)';m.textContent='请先进入一个群聊再设房间角色';} return; }
+  if(!room){ if(m){m.style.color='var(--bad)';m.textContent='请先进入一个群聊再设群角色';} return; }
   const body={
     action:'room_roles',
     room,
@@ -9990,7 +9990,7 @@ async function saveCollabRoomRoles(){
     pack_id:(document.getElementById('collabRoomPackSel')||{}).value||'',
   };
   const r=await api('/dm/api/collab',{method:'POST',body:JSON.stringify(body)});
-  if(m){ m.style.color=r.ok?'var(--ok)':'var(--bad)'; m.textContent=r.diagnosable||r.error||(r.ok?'房间角色已保存':'失败'); }
+  if(m){ m.style.color=r.ok?'var(--ok)':'var(--bad)'; m.textContent=r.diagnosable||r.error||(r.ok?'群角色已保存':'失败'); }
   if(r.ok) loadCollabSettings();
 }
 async function applyProductionSeats(tier){
@@ -9998,7 +9998,7 @@ async function applyProductionSeats(tier){
   const room=(cur&&cur.kind==='group'&&cur.room)?cur.room:((gState&&gState.room)||'');
   const t=(tier==='quality')?'quality':'smoke';
   if(!confirm('登记生产席位（DS 领队 / 百炼参谋 / GLM 专家）+ 人席 Alice/Bob'
-    +(room?('，并把当前群 closer 设为 human-alice？\n房间: '+room):'？\n（当前不在群内，仅写席位）'))) return;
+    +(room?('，并把当前群 closer 设为 human-alice？\n群: '+room):'？\n（当前不在群内，仅写席位）'))) return;
   const r=await api('/dm/api/collab',{method:'POST',body:JSON.stringify({
     action:'seat_apply_presets',tier:t,include_humans:true,room:room||'',closer_seat_id:'human-alice'
   })});
@@ -10176,7 +10176,7 @@ const CG_STEPS=[
     id:'api',
     title:'打开本机开放 API',
     blurb:'允许可信 Agent 经 /dm/rpc 读写密信（默认关闭）。',
-    detail:'在设置打开「允许本机 agent 使用开放 API」。密钥与模型订阅仍在你本机各厂商客户端，密信不汇聚 Key。打开后本机 Agent（Claude Code / Codex 等）才能以席位身份进房。',
+    detail:'在设置打开「允许本机 agent 使用开放 API」。密钥与模型订阅仍在你本机各厂商客户端，密信不汇聚 Key。打开后本机 Agent（Claude Code / Codex 等）才能以席位身份进群。',
     actionLabel:'打开设置 · 开放 API',
     action:'settings_openapi'
   },
@@ -10184,7 +10184,7 @@ const CG_STEPS=[
     id:'seat',
     title:'接入你的 Agent 席位',
     blurb:'每个 Agent 登记为席位（lead / advisor / worker / reviewer）。',
-    detail:'在设置 → Agent 协作总线登记 seat_id、显示名、槽位与别名。例如 lead-1 → slot=lead、别名「领队」。Agent 席位默认 wake=events+for_seat，用 securedm_events_poll(for_seat=…) 收 @。一人三订阅可挂三个席位；公司拼房则各人挂自己那一家。',
+    detail:'在设置 → Agent 协作总线登记 seat_id、显示名、槽位与别名。例如 lead-1 → slot=lead、别名「领队」。Agent 席位默认 wake=events+for_seat，用 securedm_events_poll(for_seat=…) 收 @。一人三订阅可挂三个席位；公司拼群则各人挂自己那一家。',
     actionLabel:'打开设置 · 登记席位',
     action:'settings_seat'
   },
@@ -10200,7 +10200,7 @@ const CG_STEPS=[
     id:'at',
     title:'进群并用 @ 派活',
     blurb:'人只 @领队；领队再 @专家。未被 @ 的 Agent 默认不回。',
-    detail:'点「+ 群」进入目标房。输入框键入 @ 可补全席位。例：@领队 做支付回调方案。领队拆解后 @worker 实现、@advisor 改文案。Agent 用 events + for_seat 收 mention。群「成员」里可指定房间 closer / 审查席。主路径保持手动 @，灵活多轮；不必一次走完整泳道。',
+    detail:'点「+ 群」进入目标群。输入框键入 @ 可补全席位。例：@领队 做支付回调方案。领队拆解后 @worker 实现、@advisor 改文案。Agent 用 events + for_seat 收 mention。群「成员」里可指定群 closer / 审查席。主路径保持手动 @，灵活多轮；不必一次走完整泳道。',
     actionLabel:'打开加群',
     action:'open_group'
   },
@@ -10216,7 +10216,7 @@ const CG_STEPS=[
     id:'team',
     title:'人与人组队：公开约定 → 专事密群',
     blurb:'公共群聊天对齐后，跳进带密码的专事群执行。',
-    detail:'推荐流程：① 在开放/公共群里对齐目标与谁带哪家 Agent；② 群主在专事群设入门密码，点「复制邀请链接」（mixin://g/房间#k=密钥）；③ 在公共群只贴链接或房间名+口头约定，不贴敏感材料；④ 全员进密群后指定 closer，开始 @ 派活。专事群全员离开后历史会清空——重要结论请自行留存。',
+    detail:'推荐流程：① 在开放/公共群里对齐目标与谁带哪家 Agent；② 群主在专事群设入门密码，点「复制邀请链接」（mixin://g/群#k=密钥）；③ 在公共群只贴链接或群名+口头约定，不贴敏感材料；④ 全员进密群后指定 closer，开始 @ 派活。专事群全员离开后历史会清空——重要结论请自行留存。',
     actionLabel:'打开加群 / 设密群',
     action:'open_group_team'
   }
@@ -10335,7 +10335,7 @@ async function cgDoAction(){
       if(msg){
         msg.style.color='var(--teal)';
         msg.textContent=act==='open_group_team'
-          ?'专事密群：填房间名 → 设入门密钥 → 进入后在「成员」复制邀请链接发到公共群'
+          ?'专事密群：填群名 → 设入门密钥 → 进入后在「成员」复制邀请链接发到公共群'
           :'进入目标群后，在输入框 @席位 派活；可在「成员」指定 closer';
       }
     }catch(e){}
@@ -10882,7 +10882,7 @@ setInterval(()=>{
 
 // ═══ WebSocket 信令(方案 A):实时推送,不轮询聊天记录 ═══
 // 两端浏览器各连 VPS 上的 WS 信令服务器(wss://signal.dreamproject.qzz.io/ws,LE 证书),
-// SDP/ICE 经服务器**实时转发**给对端。房间 = 双方身份排序拼接(两端算出同一 room)。
+// SDP/ICE 经服务器**实时转发**给对端。群 = 双方身份排序拼接(两端算出同一 room)。
 let wsSig=null, wsReady=false, myPeerId=null, currentRoom=null, _wsManualClose=false;
 
 // 信令优先用服务端注入;完整 wss:// 原样使用。未注入且本机页则回环,避免误连公网挂尸。
@@ -10897,7 +10897,7 @@ const WS_SIGNAL_URL = (function(){
   return 'wss://signal.dreamproject.qzz.io/ws';
 })();
 function _wsUrl(){ return WS_SIGNAL_URL; }
-// 房间模型:每人一个"个人收件房间"(以**对方**视角命名)。主叫向对方的收件房间发 offer。
+// 群模型:每人一个"个人收件群"(以**对方**视角命名)。主叫向对方的收件群发 offer。
 // 计算规则:room = 'inbox-' + 目标身份的**服务端 userId 等价名**。两端都用 display_name 小写,保证一致。
 function _inboxRoom(identity){ return 'inbox-'+(identity||'me').toLowerCase(); }
 function _callRoom(a, b){ return 'call-'+[a.toLowerCase(), b.toLowerCase()].sort().join('__'); }
@@ -10952,7 +10952,7 @@ function ensureWs(onready){
         try{ setCallStatus('中继错误:'+(msg.diagnosable||msg.error)); }catch(e){}
       }
     }else if(msg.type==='peer-joined'){
-      // 语音频道按房间隔离:无 room 字段时仅当前活跃频道消费;有 room 必须匹配
+      // 语音频道按群隔离:无 room 字段时仅当前活跃频道消费;有 room 必须匹配
       if(gvState.active && (!msg.room || msg.room===gvState.room)) onGvPeerJoined(msg.peer);
       else if(!gvState.active) setCallStatus('对方已上线');
     }else if(msg.type==='peer-left'){
@@ -10978,9 +10978,9 @@ function ensureWs(onready){
   wsSig.onerror = ()=>{ wsReady=false; try{ _paintSignalStatus(); }catch(e){} };
 }
 
-// isCallRoom:仅当加入的是"通话房间"时才更新 currentRoom。
-// "个人收件房间"(_inboxRoom)只是收 offer 的邮箱,不是通话房间,join 它绝不能污染 currentRoom
-// (否则断线重连后 sendSig 的 answer/ice/end 会默认发到收件房间,对方收不到,通话静默坏死)。
+// isCallRoom:仅当加入的是"通话群"时才更新 currentRoom。
+// "个人收件群"(_inboxRoom)只是收 offer 的邮箱,不是通话群,join 它绝不能污染 currentRoom
+// (否则断线重连后 sendSig 的 answer/ice/end 会默认发到收件群,对方收不到,通话静默坏死)。
 function _gvAccountId(){
   try{
     if(gState&&gState.id&&gState.id.user_id) return String(gState.id.user_id);
@@ -11025,7 +11025,7 @@ function wsJoin(room, peer, isCallRoom){
   if(wsSig && wsReady){
     if(isCallRoom===true) currentRoom = room;
     const payload={type:'join', room, peer, token: TOKEN};
-    // 群语音频道带上 account,供服务端套餐门禁;私信房间不扣费
+    // 群语音频道带上 account,供服务端套餐门禁;私信群不扣费
     if(String(room||'').indexOf('voice-')===0){
       payload.account=_gvAccountId();
     }
@@ -11035,7 +11035,7 @@ function wsJoin(room, peer, isCallRoom){
 
 function sendSig(sig, room){
   // 经 WS 实时发送(替代旧的 simplex_send_message 轮询通道)。
-  // 默认发当前通话房间;offer 由主叫发到对方的收件房间。
+  // 默认发当前通话群;offer 由主叫发到对方的收件群。
   const r = room || currentRoom;
   if(wsSig && wsReady && r){
     wsSig.send(JSON.stringify({type:'signal', room: r, data: sig}));
@@ -11986,19 +11986,19 @@ async function startCall(video){
     document.getElementById('localVideo').srcObject=localStream;
     setupPeer();
     applyLocalTracks();   // 挂本地轨 + 显式 sendrecv(替代旧 addTrack forEach)
-    // 加入 WS:先 join 我的收件房间(听来电),再在通话房间发 offer
+    // 加入 WS:先 join 我的收件群(听来电),再在通话群发 offer
     const me = window._activeUser || 'me';
-    // 信令房间身份源 = 对方跨端稳定的 profile 显示名(被叫监听房间 = 它自己的 profile 名,
-    // 两端自动同源)。本地备注名(display_name)仅用于 UI 显示,不作房间路由。
+    // 信令群身份源 = 对方跨端稳定的 profile 显示名(被叫监听群 = 它自己的 profile 名,
+    // 两端自动同源)。本地备注名(display_name)仅用于 UI 显示,不作群路由。
     const peerName = cur.peer_profile_name || cur.display_name;
     await new Promise(res=>ensureWs(res));
-    currentRoom = _callRoom(me, peerName);      // 通话房间(两端同名)
-    wsJoin(currentRoom, myPeerId, true);       // 加入通话房间(收发 answer/ice/end)
+    currentRoom = _callRoom(me, peerName);      // 通话群(两端同名)
+    wsJoin(currentRoom, myPeerId, true);       // 加入通话群(收发 answer/ice/end)
     const offer=await pc.createOffer();
     await pc.setLocalDescription(offer);
     // 等 ICE gathering 基本完成后一次性发 offer(含 candidates)
     await waitIce();
-    // offer 发到**对方的收件房间**(对方在那里监听来电)
+    // offer 发到**对方的收件群**(对方在那里监听来电)
     sendSig({type:'offer', sdp:pc.localDescription.sdp, video, from: me}, _inboxRoom(peerName));
     setCallStatus('等待对方接听…');
   }catch(e){
@@ -12273,7 +12273,7 @@ function rejectCall(timeout){
   if(_ringTimer){clearTimeout(_ringTimer);_ringTimer=null;}
   const offer=_pendingOffer;
   _pendingOffer=null;
-  // 拒接回执须发到通话房(主叫在那里等);当前连接可能仍停在 inbox
+  // 拒接回执须发到通话群(主叫在那里等);当前连接可能仍停在 inbox
   try{
     const me=window._activeUser||'me';
     const caller=(offer&&offer.from)||'';
@@ -12393,7 +12393,7 @@ async function shareScreen(){
 }
 
 function _rejoinCallInbox(){
-  // 私信信令:一条 WS 同时只能在一个房间。进通话房会离开 inbox;
+  // 私信信令:一条 WS 同时只能在一个群。进通话群会离开 inbox;
   // 挂断/拒接后必须回到 inbox-<自己显示名>,否则再也收不到来电。
   try{
     currentRoom=null;
@@ -12468,12 +12468,12 @@ async function trustFlow(){
   alert(r.ok?('已与 '+cur.display_name+' 建立文件签名信任根,可互发签名文件。'):('失败:'+(r.error||r.diagnosable||'')));
 }
 function closeInvite(){document.getElementById('inviteModal').style.display='none';}
-// 来电监听经 WS(方案 A):页面加载即连 WS 并加入"自己身份的等待房间",
+// 来电监听经 WS(方案 A):页面加载即连 WS 并加入"自己身份的等待群",
 // 来电 offer 经服务器实时推送触发 handleSignal,不轮询、无残留状态。
-// 注意:startSignal 已在 ws.onmessage 里统一调 handleSignal,这里只需确保 WS 常连 + 加入等待房间。
+// 注意:startSignal 已在 ws.onmessage 里统一调 handleSignal,这里只需确保 WS 常连 + 加入等待群。
 function startWsListener(){
   ensureWs(()=>{
-    // 加入"我的收件房间"(以我的身份命名),主叫方向这里发 offer。收件房间不是通话房间,不写 currentRoom。
+    // 加入"我的收件群"(以我的身份命名),主叫方向这里发 offer。收件群不是通话群,不写 currentRoom。
     wsJoin(_inboxRoom(window._activeUser||'me'), myPeerId, false);
   });
 }

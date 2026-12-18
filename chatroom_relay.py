@@ -1,18 +1,18 @@
-"""chatroom_relay.py — Agent-First OS 3.B 群聊中继(房间 + 服务器定序 + 成员 + 历史)
+"""chatroom_relay.py — Agent-First OS 3.B 群聊中继(群 + 服务器定序 + 成员 + 历史)
 
-在 ws_signal_server(纯转发、无状态、人走房消)基础上,按 3.B 群聊设计惯例扩展为
-**群聊房间服务器**。与 ws_signal_server 共用传输与令牌校验，另加房间与历史。
+在 ws_signal_server(纯转发、无状态、人走群消)基础上,按 3.B 群聊设计惯例扩展为
+**群聊群服务器**。与 ws_signal_server 共用传输与令牌校验，另加群与历史。
 
 与 ws_signal_server 的本质差异:
-  - signal_server 是**通话信令 relay**:房间={peer:conn} 即时映射,消息不存、不定序,人走房消。
-  - chatroom_relay 是**群聊消息中继**:房间**持久**(本进程内存 + 可选 JSON 落盘),
+  - signal_server 是**通话信令 relay**:群={peer:conn} 即时映射,消息不存、不定序,人走群消。
+  - chatroom_relay 是**群聊消息中继**:群**持久**(本进程内存 + 可选 JSON 落盘),
     每条消息分配**服务器单调序号 seq**(Matrix stream ordering / Discord snowflake 同思路,
     单中继即全序权威,不上向量钟/CRDT),支持 `read since_seq` 增量拉历史。
 
 3.B 核心规则(本服务器落实的部分):
   - **服务器定序**:seq 由服务器在收信时分配,客户端乐观回显 + reconcile。
   - **服务器只存密文/不验证签名**:签名验真在客户端做(身份=user_id=Ed25519指纹)。
-    服务器只负责定序、广播、存历史,**不知明文、不碰密钥**(为后续 E2E 房间钥留位)。
+    服务器只负责定序、广播、存历史,**不知明文、不碰密钥**(为后续 E2E 群钥留位)。
   - **成员管理**:join/leave/members;在线状态 heartbeat 30s/离线 90s + 宽限期。
 
 协议(JSON 文本帧,token 认证同 l4_token):
@@ -76,7 +76,7 @@ _TOKEN_FILE = _token_file_path()
 
 
 def _default_state_path() -> Path | None:
-    """未设 CHATROOM_STATE 时也落盘,避免中继重启后后进房的人看不到早先消息。
+    """未设 CHATROOM_STATE 时也落盘,避免中继重启后后进群的人看不到早先消息。
     设 CHATROOM_STATE=0 / off / none 可显式关闭。"""
     raw = os.environ.get("CHATROOM_STATE", "").strip()
     if raw.lower() in ("0", "off", "none", "false", "no"):
@@ -91,10 +91,10 @@ _MAX_HISTORY = int(os.environ.get("CHATROOM_MAX_HISTORY", "500"))
 # 小群策略:中继对每条密文做 O(n) 扇出。
 # 默认 ≤30:文字仍轻松;叠加语音频道/出镜后网状或 SFU 压力更可控(50 对媒体偏高)。
 _MAX_MEMBERS = int(os.environ.get("CHATROOM_MAX_MEMBERS", "30"))
-# 离线成员超过此时长则从房间移除;房间无人后清空历史(仍保留 invite 密钥)。
+# 离线成员超过此时长则从群移除;群无人后清空历史(仍保留 invite 密钥)。
 _OFFLINE_DROP_SEC = int(os.environ.get("CHATROOM_OFFLINE_DROP_SEC", "90"))
 _EMPTY_PURGE_SEC = int(os.environ.get("CHATROOM_EMPTY_PURGE_SEC", "30"))
-# room_id -> 变为空房的时间戳;0=当前非空
+# room_id -> 变为空群的时间戳;0=当前非空
 _EMPTY_SINCE: dict[str, float] = {}
 
 
@@ -146,7 +146,7 @@ def _token_ok(supplied: str) -> bool:
 
 
 class Room:
-    """一个群聊房间:成员 + 单调序号 + 消息历史。"""
+    """一个群聊群:成员 + 单调序号 + 消息历史。"""
 
     def __init__(self, room_id: str) -> None:
         self.room_id = room_id
@@ -154,15 +154,15 @@ class Room:
         self.members: dict[str, dict] = {}
         self.seq = 0  # 服务器单调序号(最后分配的)
         self.history: list[dict] = []  # [{seq,user_id,display_name,ts,body,mentions}]
-        # 方案1(强制邀请码)：新房自动生成入门密钥，防止公网开放房被陌生人占用。
+        # 方案1(强制邀请码)：新群自动生成入门密钥，防止公网开放群被陌生人占用。
         # 首入者(群主)放行并在 joined 回执里拿到明文；后来者必须带对。
-        # 群主可用 set-invite 改成自定义值；revoke-invite 显式清空才变开放房。
+        # 群主可用 set-invite 改成自定义值；revoke-invite 显式清空才变开放群。
         self.invite: str = secrets.token_urlsafe(6)
-        # 邀请码是否已被首入者领取。空房清理会重置 owner 但保留 invite，
-        # 若用 owner 判断首入，房间空了之后任何人输房间名都能进并领码 → 门禁失效。
-        # 这个标志持久化且不被空房清理重置。
+        # 邀请码是否已被首入者领取。空群清理会重置 owner 但保留 invite，
+        # 若用 owner 判断首入，群空了之后任何人输群名都能进并领码 → 门禁失效。
+        # 这个标志持久化且不被空群清理重置。
         self.invite_claimed: bool = False
-        self.owner: str = ""   # 群主 user_id:当前在场成员中首位加入者;离开即释放(空房不长期占坑)
+        self.owner: str = ""   # 群主 user_id:当前在场成员中首位加入者;离开即释放(空群不长期占坑)
         self.muted: set[str] = set()  # 群主禁言的 user_id
 
     def next_seq(self) -> int:
@@ -236,7 +236,7 @@ def _pick_next_owner(room: "Room", exclude: str = "") -> str:
 
 
 async def _on_member_removed(room: "Room", left_uid: str) -> dict | None:
-    """成员离开后处理群主:离开者是群主则释放;有人在则传给下一位,空房清空。
+    """成员离开后处理群主:离开者是群主则释放;有人在则传给下一位,空群清空。
     返回需广播的 owner-changed 事件,无需则 None。"""
     if room.owner != left_uid:
         # 若持久态里群主已不在成员列表(历史脏数据),顺手清掉
@@ -301,8 +301,8 @@ async def _broadcast(room: Room, msg: dict, exclude: ServerConnection | None = N
 
 
 def _purge_empty_room_history(room: "Room") -> bool:
-    """空房清理历史(服务器落盘那份)。保留 invite 与 invite_claimed,重置 seq/owner/muted。
-    注意：invite_claimed 必须保留，否则房间空了之后任何人输房间名都能重新领邀请码。
+    """空群清理历史(服务器落盘那份)。保留 invite 与 invite_claimed,重置 seq/owner/muted。
+    注意：invite_claimed 必须保留，否则群空了之后任何人输群名都能重新领邀请码。
     返回是否有改动。"""
     changed = bool(room.history or room.seq or room.owner or room.muted)
     room.history = []
@@ -339,7 +339,7 @@ def _load_state() -> None:
             r.seq = rd.get("seq", 0)
             r.history = rd.get("history", [])
             r.invite = rd.get("invite", "")
-            # 老房间 state 无此字段 → 默认已领取（保持旧行为，不强制新门禁）
+            # 老群 state 无此字段 → 默认已领取（保持旧行为，不强制新门禁）
             r.invite_claimed = bool(rd.get("invite_claimed", True))
             r.owner = rd.get("owner", "")
             r.muted = set(str(u) for u in (rd.get("muted") or []))
@@ -357,7 +357,7 @@ def _load_state() -> None:
                 if m.get("suites"):
                     ent["suites"] = m["suites"]
                 r.members[m["user_id"]] = ent
-            # 群主须在成员中;空房或不在册则释放(避免历史脏数据长期占坑)
+            # 群主须在成员中;空群或不在册则释放(避免历史脏数据长期占坑)
             if not r.members or r.owner not in r.members:
                 r.owner = ""
             _ROOMS[rid] = r
@@ -404,8 +404,8 @@ async def _handle(ws: ServerConnection) -> None:
                     continue
                 room = _get_room(room_id)
                 # invite 门禁(方案1 强制)：
-                #   - 首入者(房间尚无群主)放行，成为群主并在 joined 回执里拿到 invite 明文；
-                #   - 后来者必须带对 invite；群主显式清空 invite 后变开放房。
+                #   - 首入者(群尚无群主)放行，成为群主并在 joined 回执里拿到 invite 明文；
+                #   - 后来者必须带对 invite；群主显式清空 invite 后变开放群。
                 is_founder = not room.invite_claimed
                 if room.invite and not is_founder and msg.get("invite") != room.invite:
                     await _send(ws, {"type": "error", "error": "invite-required"})
@@ -453,7 +453,7 @@ async def _handle(ws: ServerConnection) -> None:
                     room.members[user_id]["e2e_x25519"] = e2e_x25519
                 if suites:
                     room.members[user_id]["suites"] = suites
-                # 无群主时(新房或上一任离开已释放):当前加入者成为群主
+                # 无群主时(新群或上一任离开已释放):当前加入者成为群主
                 if not room.owner or room.owner not in room.members:
                     room.owner = user_id
                 _note_room_occupancy(room)
@@ -467,7 +467,7 @@ async def _handle(ws: ServerConnection) -> None:
                     "has_invite": bool(room.invite),
                 }
                 # 首入者(群主)拿到 invite 明文，客户端据此自动记住并可复制邀请链接。
-                # 明文只发给群主，不广播、不入日志；领取后永久置位，空房清理不回退。
+                # 明文只发给群主，不广播、不入日志；领取后永久置位，空群清理不回退。
                 if is_founder and room.invite:
                     joined_resp["invite"] = room.invite
                     room.invite_claimed = True
@@ -589,7 +589,7 @@ async def _handle(ws: ServerConnection) -> None:
                 _save_state()
 
             elif mtype == "revoke-invite":
-                # 仅群主可吊销 invite(变开放房);不影响已加入成员
+                # 仅群主可吊销 invite(变开放群);不影响已加入成员
                 if not room_id or not user_id:
                     continue
                 room = _ROOMS.get(room_id)
@@ -629,7 +629,7 @@ async def _handle(ws: ServerConnection) -> None:
                 _save_state()
 
             elif mtype == "leave":
-                # 显式离开:移除成员;群主离开则释放(有人则传给在场下一位,空房清空群主)
+                # 显式离开:移除成员;群主离开则释放(有人则传给在场下一位,空群清空群主)
                 if not room_id or not user_id:
                     continue
                 room = _ROOMS.get(room_id)
@@ -647,7 +647,7 @@ async def _handle(ws: ServerConnection) -> None:
                 if oc:
                     await _broadcast(room, oc)
                 _note_room_occupancy(room)
-                # 显式离开导致空房:尽快清历史(短暂窗口留给误触重进)
+                # 显式离开导致空群:尽快清历史(短暂窗口留给误触重进)
                 if not room.members:
                     _EMPTY_SINCE[room.room_id] = time.time()
                 _save_state()
@@ -702,7 +702,7 @@ async def _handle(ws: ServerConnection) -> None:
 
 
 async def _sweep_stale_members() -> None:
-    """定期:踢掉过期离线成员;空房超过 EMPTY_PURGE_SEC 则清历史落盘。"""
+    """定期:踢掉过期离线成员;空群超过 EMPTY_PURGE_SEC 则清历史落盘。"""
     while True:
         await asyncio.sleep(15)
         now = time.time()
@@ -735,7 +735,7 @@ async def _sweep_stale_members() -> None:
             if empty_at and not room.members and (now - empty_at) >= _EMPTY_PURGE_SEC:
                 if _purge_empty_room_history(room):
                     dirty = True
-                # 无 invite 的空壳房可直接丢掉,减少 state 体积
+                # 无 invite 的空壳群可直接丢掉,减少 state 体积
                 if not room.invite:
                     _ROOMS.pop(rid, None)
                     _EMPTY_SINCE.pop(rid, None)
@@ -746,7 +746,7 @@ async def _sweep_stale_members() -> None:
 
 async def main() -> None:
     _load_state()
-    # 落盘态无 conn:成员一律离线。无成员的空房启动即清历史;有离线成员的留给 sweep。
+    # 落盘态无 conn:成员一律离线。无成员的空群启动即清历史;有离线成员的留给 sweep。
     boot_dirty = False
     for rid, room in list(_ROOMS.items()):
         for m in room.members.values():
@@ -768,7 +768,7 @@ async def main() -> None:
     async with serve(_handle, WS_HOST, WS_PORT):
         print(
             f"3.B 群聊中继就绪: ws://{WS_HOST}:{WS_PORT}  "
-            f"(房间+定序+成员+历史≤{_MAX_HISTORY}, 空房{_EMPTY_PURGE_SEC}s清史, "
+            f"(群+定序+成员+历史≤{_MAX_HISTORY}, 空群{_EMPTY_PURGE_SEC}s清史, "
             f"token 认证, {state_note})"
         )
         asyncio.create_task(_sweep_stale_members())

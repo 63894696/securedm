@@ -4,9 +4,9 @@
 信令(SDP offer/answer + ICE candidates + end/busy)**实时推送**,不轮询、无残留状态。
 
 架构(Jitsi/LiveKit 同思路):
-  - 房间 = 一个通话的最小单元。两名参与者按 `room` 加入。
-  - 服务器只做**转发**(relay):一端的信令广播给同房间的另一端。不解码、不存储媒体。
-  - 每个连接注册 {room, peer_id, role};服务器把消息推给房间里的其他连接。
+  - 群 = 一个通话的最小单元。两名参与者按 `room` 加入。
+  - 服务器只做**转发**(relay):一端的信令广播给同群间的另一端。不解码、不存储媒体。
+  - 每个连接注册 {room, peer_id, role};服务器把消息推给群里的其他连接。
   - E2E:信令内容(SDP/ICE)本身由两端 WebRTC 生成;服务器只见信令文本,
     真正的媒体走 P2P WebRTC(不过服务器)。
 
@@ -17,7 +17,7 @@
   客户端 → 服务器:{"type":"join","room":"<room>","peer":"<peerId>","token":"<t>"}
   服务器 → 客户端:{"type":"joined","room":..,"peer":..,"peers":[..]} / {"type":"peer-joined"/"peer-left","peer":..}
   客户端 → 服务器:{"type":"signal","room":..,"data":{...}}   # offer/answer/ice/end/busy
-  服务器 → 房间其他端:{"type":"signal","from":..,"data":{...}}
+  服务器 → 群其他端:{"type":"signal","from":..,"data":{...}}
 
 语音频道视频槽(全频道同时仅一路出镜/投屏):
   data.type=video-claim  → 占槽成功回 video-claim-ok,否则 video-claim-denied(不广播)
@@ -29,7 +29,7 @@
   在频每 VOICE_BILLING_TICK_SEC 秒扣人·秒(见 voice_billing.py)
   剩余 < VOICE_QUOTA_WARN_SEC(默认 600) 时 voice_plan.warn=low
   耗尽先 voice_quota_grace(听得见、不可说) VOICE_QUOTA_GRACE_SEC(默认 300=5 分钟) 再踢
-  宽限/低余额提醒只发给该连接,不广播给同房其他人
+  宽限/低余额提醒只发给该连接,不广播给同群其他人
 """
 
 from __future__ import annotations
@@ -134,7 +134,7 @@ def _token_ok(supplied: str) -> bool:
 _ROOMS: dict[str, dict[str, ServerConnection]] = {}
 # connection -> (room, peer, account)
 _CONN_META: dict[ServerConnection, tuple[str, str, str]] = {}
-# 每房间至多一路视频: room -> {"peer": peer_id, "kind": "cam"|"screen"}
+# 每群至多一路视频: room -> {"peer": peer_id, "kind": "cam"|"screen"}
 _ROOM_VIDEO: dict[str, dict[str, str]] = {}
 # 语音计费会话: ws -> last_consume_monotonic
 _VOICE_BILL_AT: dict[ServerConnection, float] = {}
@@ -258,7 +258,7 @@ async def _handle_video_control(
             "from": "server",
             "data": {"gv": 1, "type": "video-claim-ok", "kind": kind},
         }, ensure_ascii=False))
-        # 告知房间其他人:槽已被占用(尚未推流也可先占位)
+        # 告知群其他人:槽已被占用(尚未推流也可先占位)
         await _broadcast(
             target_room,
             {
@@ -503,8 +503,8 @@ async def _handle(ws: ServerConnection) -> None:
                             "diagnosable": "加密语音通信时长不足。私信与文字群仍可用；可兑换/充值（充值时长早期可用至年底）。",
                         }, ensure_ascii=False))
                         continue
-                # 换房先退出旧房(同一条 WS 同时只能在一个信令房间)。
-                # 旧逻辑只写入新房、不摘旧房 → 语音频道名单会串台/挂尸。
+                # 换群先退出旧群(同一条 WS 同时只能在一个信令群)。
+                # 旧逻辑只写入新群、不摘旧群 → 语音频道名单会串台/挂尸。
                 prev = _CONN_META.get(ws)
                 if prev:
                     old_room, old_peer, _old_acc = _meta_parts(prev)
@@ -524,7 +524,7 @@ async def _handle(ws: ServerConnection) -> None:
                         await old.close(code=4000)
                     except Exception:  # noqa: BLE001
                         pass
-                # 语音房:同 account 只保留一条(显示名变了也会挤掉旧临时 peer)
+                # 语音群:同 account 只保留一条(显示名变了也会挤掉旧临时 peer)
                 if _is_voice_room(new_room) and account:
                     for pid, conn in list(_ROOMS.get(new_room, {}).items()):
                         if conn is ws or pid == peer:
@@ -562,7 +562,7 @@ async def _handle(ws: ServerConnection) -> None:
                     joined["plan"]["remaining_minutes"] = plan_snap.get("remaining_minutes")
                     joined["plan"]["enabled"] = plan_snap.get("enabled")
                 await ws.send(json.dumps(joined, ensure_ascii=False))
-                # 通知房间其他人:新 peer 加入
+                # 通知群其他人:新 peer 加入
                 await _broadcast(
                     new_room,
                     {"type": "peer-joined", "peer": peer, "room": new_room},
@@ -571,15 +571,15 @@ async def _handle(ws: ServerConnection) -> None:
                 # 晚进者同步当前视频槽持有人
                 await _sync_video_slot_to(ws, new_room)
             elif mtype == "signal":
-                # 路由到 payload 指定的 room(信令可以跨房间发:主叫发到对方收件房间,
-                # 不必自己也在那个房间)。用 msg.room,不是连接当前 room。
+                # 路由到 payload 指定的 room(信令可以跨群发:主叫发到对方收件群,
+                # 不必自己也在那个群)。用 msg.room,不是连接当前 room。
                 target_room = str(msg.get("room", ""))[:128] or room
                 if not target_room:
                     continue
                 data = msg.get("data", {})
                 if isinstance(data, dict) and await _handle_video_control(ws, target_room, peer, data):
                     continue
-                # 转发给目标房间里的其他人
+                # 转发给目标群间里的其他人
                 await _broadcast(target_room, {"type": "signal", "from": peer, "data": data}, exclude=ws)
             elif mtype == "ping":
                 await ws.send(json.dumps({"type": "pong"}))
@@ -587,7 +587,7 @@ async def _handle(ws: ServerConnection) -> None:
         pass
     finally:
         ratelimit.release(ws)
-        # 连接断开:从房间移除并通知其他人
+        # 连接断开:从群移除并通知其他人
         meta = _CONN_META.pop(ws, None)
         _VOICE_BILL_AT.pop(ws, None)
         _VOICE_GRACE_UNTIL.pop(ws, None)
@@ -611,7 +611,7 @@ async def main() -> None:
         asyncio.create_task(_billing_tick_loop())
         print(
             f"WS 信令服务器就绪: ws://{WS_HOST}:{WS_PORT}  "
-            f"(token 认证,房间转发,ping {ping_interval}/{ping_timeout}s, "
+            f"(token 认证,群转发,ping {ping_interval}/{ping_timeout}s, "
             f"voice_billing={bill_on}, tick={_BILLING_TICK}s)"
         )
         await asyncio.Future()  # run forever
