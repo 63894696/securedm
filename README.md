@@ -60,7 +60,7 @@ cargo run
 | `DM_PORT` / `PORT` | `18801` | 本地 Web 端口（argv[1] 优先） |
 | `DM_IDENTITY` | `win-dm` | 本机身份名（argv[2] 优先） |
 | `DM_DB_PREFIX` | — | SimpleX 数据库前缀（argv[3] 优先） |
-| `DM_HOST` | `127.0.0.1` | 监听地址；手机经 LAN 访问时才改为 `0.0.0.0` |
+| `DM_HOST` | `127.0.0.1` | 监听地址。非回环监听必须置于 HTTPS 反代后：浏览器只在 HTTPS/localhost 视为安全上下文，HTTP 页面 fail-closed 停止加载（不支持局域网 HTTP） |
 | `L4_TOKEN` / 令牌文件 | — | 本地访问令牌；缺失时服务按无令牌处理 |
 | `SECUREDM_SMP_SERVER` / `SECUREDM_XFTP_SERVER` | 公共服务器 | 自建 SMP / XFTP 地址 |
 | `SIMPLEX_LIBS_DIR` | — | `libsimplex` 所在目录 |
@@ -125,14 +125,20 @@ Web 端（`securedm_web.py` 内嵌 GroupE2E）、Python 客户端（`chatroom_cl
   需安全上下文（localhost 或 HTTPS）；缺房间钥时显示占位、不回落明文发送。房间钥仅存本机 localStorage。
 - **agent/席位短连接**（`_group_oneshot`）同样走 suite=2 E2E：join 公告 `e2e_x25519`，等群主/持钥成员分发
   `key-dist` 后只发 `ctext`，历史按 epoch 解密；本机持久 x25519 私钥与房间钥账本（0600）。拿不到钥时拒绝发送、不回落明文。
-- **剩余取舍**：①新成员拿到当前 epoch 房间钥可读该 epoch 历史（沿用既有协议，未做 join 轮换）；
-  ②非安全上下文（局域网 HTTP、无 WebCrypto）无法 E2E，发送会明确报错；③中继仍可见成员表/seq/时间等元数据。
+- **加入即轮换**：新成员/离开后重入（`member-joined`）由群主生成新 epoch 房间钥并分发给所有 e2e 成员，
+  新成员只拿到新 epoch 钥、读不到任何旧 epoch 历史（防顶替后翻旧账）；成员重连（`member-online`）只补发当前钥不轮换；
+  非群主不向新成员发钥（群主离线时新成员等到群主上线后再轮换分发）；成员离开群主同样轮换。
+- **非安全上下文 fail-closed**：页面加载即检查 WebCrypto + Ed25519；局域网 HTTP 等非安全上下文或旧浏览器
+  直接停止加载（不降级到无签名/明文）。请用 `https://` 反代、`localhost` 或桌面客户端。
+- **中继元数据**：结构上中继仍必须知道房间号、在线成员/`user_id`（鉴权、防顶号、群主/管理）、消息序号与到达时间、
+  密文大小；已最小化：`invite`/`join_secret` 只存 SHA-256（邀请码明文只发给群主一次、不写 state）、
+  不再传输/存储 `mentions`、正文为 E2E 密文。要彻底去掉成员表/seq/时间需放弃定序/同步/管理，未采用。
 - **成员身份凭据**：同 `user_id` 重连必须出示首入时 `join_secret` 的 SHA-256（中继只存哈希），
   否则拒绝且不踢旧连接（防顶号/冒用）；消息另行 Ed25519 验签。
 - 公网托管 Web UI 入口已于 2026-12-19 下线（`/ui/*` 404、`/go/*` 410）；本机 hub 只经 127.0.0.1/客户端壳访问。
 - 语音/视频信令（`ws_signal_server.py`）明文转发，无身份鉴权（WebRTC 媒体为 DTLS-SRTP）。
 - 中继 `read`/`members` 仅允许已加入该群（持邀请码）的连接读取；群聊历史与 `invite` 落盘文件权限 0600。
-- 默认只监听回环地址；开放到 LAN 或公网前请设置令牌，并阅读 [`SECURITY.md`](SECURITY.md)。
+- 默认只监听回环地址；对外开放只经 HTTPS 反代（并设置令牌），阅读 [`SECURITY.md`](SECURITY.md)。
 - 本仓库只收录源代码与构建所需资源，不含部署凭据、本机路径或运营数据。
 
 ## 许可

@@ -1558,7 +1558,7 @@ def _group_oneshot(
         }))
         ws.send(json.dumps({
             "type": "post", "room": room, "user_id": ident.user_id,
-            "display_name": name, "body": body, "mentions": mention_payload,
+            "display_name": name, "body": body,
             "pubkey": pub_b64, "sig": sig,
         }, ensure_ascii=False))
         text_sent = True
@@ -9250,15 +9250,19 @@ async function _distributeRoomKey(room, epoch, keyBytes, uids){
   }
 }
 async function _groupE2EOnJoined(){
+  // 群主:首入建 epoch0 钥；之后若有 e2e 成员没拿到当前 epoch 钥(群主离线期间加入/错过分发)
+  // → 轮换到新 epoch 再发给所有人，绝不把旧 epoch 钥发给没持钥的人(新成员读不到旧历史)。
   const room=gState.room; if(!room||!gState.id||gState.owner!==gState.id.user_id) return;
   let cur=GroupE2E.curKey(room);
+  const others=Object.keys(gState.members).filter(u=>u!==gState.id.user_id && gState.members[u] && gState.members[u].e2e_x25519);
   if(!cur){
     const k=crypto.getRandomValues(new Uint8Array(32));
     GroupE2E.setRoomKey(room,0,k);
-    cur={epoch:0,key:k};
+    if(others.length) await _distributeRoomKey(room,0,k,others);
+    return;
   }
-  const targets=Object.keys(gState.members).filter(u=>u!==gState.id.user_id && GroupE2E.sentEpoch(room,u)!==cur.epoch);
-  if(targets.length) await _distributeRoomKey(room,cur.epoch,cur.key,targets);
+  const need=others.some(u=>GroupE2E.sentEpoch(room,u)!==cur.epoch);
+  if(need) await _rotateRoomKey();
 }
 async function _rotateRoomKey(){
   const room=gState.room; if(!room||!gState.id||!gState.ws||gState.ws.readyState!==1) return;
@@ -9269,14 +9273,19 @@ async function _rotateRoomKey(){
   const targets=Object.keys(gState.members).filter(u=>u!==gState.id.user_id);
   await _distributeRoomKey(room,ne,k,targets);
 }
-async function _maybeSendNewMemberKey(uid){
+async function _maybeSendNewMemberKey(uid, kind){
+  // 仅群主处理(不把当前/旧钥发给未授权者):
+  //  - 新成员/离开后重入(member-joined) → 轮换 epoch 后分发给所有 e2e 成员(新人只有新 epoch 钥,读不到旧历史)
+  //  - 同一成员重连(member-online) → 只补发当前 epoch 钥(不轮换)
   if(!uid||uid===gState.id.user_id) return;
   const m=gState.members[uid]; if(!m||!m.e2e_x25519) return;
+  if(gState.owner!==gState.id.user_id) return;
   const cur=GroupE2E.curKey(gState.room); if(!cur) return;
-  const owner=gState.owner||'';
-  // 群主在场由群主发；群主已不在成员表(离开)则由持钥成员代发
-  if(owner && owner!==gState.id.user_id && gState.members[owner]) return;
-  await _distributeRoomKey(gState.room, cur.epoch, cur.key, [uid]);
+  if(kind==='member-joined'){
+    await _rotateRoomKey();
+  }else{
+    await _distributeRoomKey(gState.room, cur.epoch, cur.key, [uid]);
+  }
 }
 async function _prepareGroupMsg(m, room){
   if(!m) return null;
@@ -9691,7 +9700,7 @@ function connectGroupWs(){
         appendGroupSys((msg.display_name||msg.user_id)+why);
       }
       try{
-        if(msg.type==='member-joined'||msg.type==='member-online') await _maybeSendNewMemberKey(msg.user_id);
+        if(msg.type==='member-joined'||msg.type==='member-online') await _maybeSendNewMemberKey(msg.user_id, msg.type);
         if(msg.type==='member-left' && _leftHadE2E && gState.owner===gState.id.user_id) await _rotateRoomKey();
       }catch(e){ console.warn('e2e member event', e); }
       if(gState.uiBound){setGroupConnectedSub();renderGroupMembers();}
@@ -9902,9 +9911,10 @@ async function sendGroupMsg(text){
       else if(s.seat) mentionWire.push({seat_id:s.seat.seat_id,slot:s.seat.slot||'',handle:h,display_name:s.seat.display_name||''});
     });
   }catch(e){ mentionWire=[]; }
+  // 不在 WS 里发 mentions(中继不存/不转,减少可见元数据);@ 解析在本地/HTTP 合作层完成
   gState.ws.send(JSON.stringify({
     type:'post',room:gState.room,user_id:gState.id.user_id,display_name:gState.displayName,
-    body:body,mentions:mentionWire,pubkey:pubB64,sig:sig
+    body:body,pubkey:pubB64,sig:sig
   }));
   // 成员 / @all：短暂提示
   try{
@@ -13187,7 +13197,24 @@ async function tfaDisable(){
   if(r.ok)tfaStatusRefresh();
 }
 try{ translateTree(document.body); }catch(e){}
-(async()=>{ if(await bootGate()) enterApp(); })();
+// 2026-12-19 隐私优先：群聊 E2E 与身份签名依赖 WebCrypto（仅安全上下文 localhost/HTTPS + Ed25519）。
+// 非安全上下文(如局域网 HTTP)或浏览器缺 Ed25519 → fail-closed 停用，不降级到无签名/明文。
+(async()=>{
+  if(!_hasSubtle()){
+    document.body.innerHTML='<div style="max-width:560px;margin:12vh auto;padding:28px;font:15px/1.7 system-ui,sans-serif">'
+      +'<h2 style="margin:0 0 10px">需要安全上下文（HTTPS 或 localhost）</h2>'
+      +'<p>当前页面通过非安全地址打开（例如局域网 HTTP），浏览器不会提供 WebCrypto 加密能力，密信的端到端加密与身份签名无法工作。</p>'
+      +'<p>请改用：<b>桌面客户端</b>，或 <code>https://…</code> 反向代理 / <code>http://127.0.0.1</code>。已停止加载，未降级明文。</p></div>';
+    return;
+  }
+  if(!(await _ed25519Supported())){
+    document.body.innerHTML='<div style="max-width:560px;margin:12vh auto;padding:28px;font:15px/1.7 system-ui,sans-serif">'
+      +'<h2 style="margin:0 0 10px">浏览器不支持 Ed25519 签名</h2>'
+      +'<p>密信需要 WebCrypto 的 Ed25519 验证群成员身份；当前浏览器缺失该能力，已停止加载（不降级到无签名身份）。请升级浏览器或使用桌面客户端。</p></div>';
+    return;
+  }
+  if(await bootGate()) enterApp();
+})();
 
 // ─── 媒体权限预热(Bug 2):把"系统授权弹窗"从"接听瞬间"提前到"来电之前" ───
 // 浏览器策略:getUserMedia 必须由用户手势触发,页面加载即调会被静默拒绝并可能污染权限状态。
@@ -13759,6 +13786,9 @@ class DMHandler(BaseHTTPRequestHandler):
 
 
 def run(host: str = DM_HOST, port: int = DM_PORT) -> None:
+    if str(host).strip() not in ("127.0.0.1", "localhost", "::1"):
+        print("警告: 非回环监听(%s)。浏览器只在 HTTPS/localhost 视为安全上下文；"
+              "经 HTTP 访问时页面会 fail-closed 停止加载。请置于 HTTPS 反代之后。" % host)
     srv = ThreadingHTTPServer((host, port), DMHandler)
     if _ACCESS_TOKEN:
         print(f"SecureDM 就绪: http://{host}:{port}/?token={_ACCESS_TOKEN}")

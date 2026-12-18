@@ -161,6 +161,11 @@ def _token_ok(supplied: str) -> bool:
     return False
 
 
+def _inv_hash(s: str) -> str:
+    """邀请码只以 sha256 形式保存；明文不落 state、不回显。"""
+    return hashlib.sha256(s.encode("utf-8")).hexdigest() if s else ""
+
+
 class Room:
     """一个群聊群:成员 + 单调序号 + 消息历史。"""
 
@@ -169,11 +174,14 @@ class Room:
         # user_id -> {display_name, is_bot, conn, last_seen, online}
         self.members: dict[str, dict] = {}
         self.seq = 0  # 服务器单调序号(最后分配的)
-        self.history: list[dict] = []  # [{seq,user_id,display_name,ts,body,mentions}]
+        self.history: list[dict] = []  # [{seq,user_id,display_name,ts,body,pubkey,sig}]
         # 方案1(强制邀请码)：新群自动生成入门密钥，防止公网开放群被陌生人占用。
         # 首入者(群主)放行并在 joined 回执里拿到明文；后来者必须带对。
         # 群主可用 set-invite 改成自定义值；revoke-invite 显式清空才变开放群。
-        self.invite: str = secrets.token_urlsafe(6)
+        # 邀请码只存哈希(invite_hash 落 state)；明文 invite 仅首入者领取一次后即清空。
+        _inv0 = secrets.token_urlsafe(6)
+        self.invite: str = _inv0
+        self.invite_hash: str = _inv_hash(_inv0)
         # 邀请码是否已被首入者领取。空群清理会重置 owner 但保留 invite，
         # 若用 owner 判断首入，群空了之后任何人输群名都能进并领码 → 门禁失效。
         # 这个标志持久化且不被空群清理重置。
@@ -191,13 +199,13 @@ class Room:
 
     def add_msg(self, user_id: str, display_name: str, body: dict, mentions: list[str],
                 pubkey: str = "", sig: str = "") -> dict:
+        # 元数据最小化(2026-12-19):中继不再存/转 mentions(客户端不消费;正文已 E2E 加密)。
         m = {
             "seq": self.next_seq(),
             "user_id": user_id,
             "display_name": display_name,
             "ts": int(time.time() * 1000),
             "body": body,
-            "mentions": mentions or [],
             # 透传签名材料:服务器只定序转发、不验签(验签在客户端,3.B 身份=公钥)
             "pubkey": pubkey,
             "sig": sig,
@@ -231,7 +239,8 @@ class Room:
 
     def to_json(self) -> dict:
         return {"room_id": self.room_id, "seq": self.seq, "history": self.history,
-                "invite": self.invite, "invite_claimed": self.invite_claimed, "owner": self.owner,
+                "invite": "", "invite_hash": self.invite_hash,
+                "invite_claimed": self.invite_claimed, "owner": self.owner,
                 "muted": sorted(self.muted), "claims": self.claims,
                 "members": [{k: v for k, v in m.items() if k not in ("conn",)} | {"user_id": uid}
                             for uid, m in self.members.items()]}
@@ -346,7 +355,7 @@ def _save_state() -> None:
         data = {rid: r.to_json() for rid, r in _ROOMS.items()}
         _STATE_FILE.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
         try:
-            os.chmod(_STATE_FILE, 0o600)  # 含群消息正文与 invite 明文，仅属主可读
+            os.chmod(_STATE_FILE, 0o600)  # 含群历史(密文)与成员/claim 哈希，仅属主可读；invite 只存 hash
         except OSError:
             pass
     except Exception:  # noqa: BLE001
@@ -362,7 +371,9 @@ def _load_state() -> None:
             r = Room(rid)
             r.seq = rd.get("seq", 0)
             r.history = rd.get("history", [])
-            r.invite = rd.get("invite", "")
+            _old_inv = str(rd.get("invite", "") or "")
+            r.invite_hash = str(rd.get("invite_hash", "") or "") or _inv_hash(_old_inv)
+            r.invite = ""   # 不恢复明文(旧 state 的 invite 明文仅在此用于迁移成 hash)
             # 老群 state 无此字段 → 默认已领取（保持旧行为，不强制新门禁）
             r.invite_claimed = bool(rd.get("invite_claimed", True))
             r.owner = rd.get("owner", "")
@@ -432,7 +443,7 @@ async def _handle(ws: ServerConnection) -> None:
                 #   - 首入者(群尚无群主)放行，成为群主并在 joined 回执里拿到 invite 明文；
                 #   - 后来者必须带对 invite；群主显式清空 invite 后变开放群。
                 is_founder = not room.invite_claimed
-                if room.invite and not is_founder and msg.get("invite") != room.invite:
+                if room.invite_hash and not is_founder and _inv_hash(str(msg.get("invite", "") or "")[:64]) != room.invite_hash:
                     await _send(ws, {"type": "error", "error": "invite-required"})
                     await ws.close(code=4003)
                     return
@@ -505,13 +516,14 @@ async def _handle(ws: ServerConnection) -> None:
                     "owner": room.owner,  # 群主 user_id
                     "members": room.member_list(), "last_seq": room.seq,
                     "muted": sorted(room.muted),
-                    "has_invite": bool(room.invite),
+                    "has_invite": bool(room.invite_hash),
                 }
                 # 首入者(群主)拿到 invite 明文，客户端据此自动记住并可复制邀请链接。
-                # 明文只发给群主，不广播、不入日志；领取后永久置位，空群清理不回退。
+                # 明文只发给群主一次，不广播、不入日志、不写 state；领取后清空明文并永久置位。
                 if is_founder and room.invite:
                     joined_resp["invite"] = room.invite
                     room.invite_claimed = True
+                    room.invite = ""
                 await _send(ws, joined_resp)
                 joined_ev = {
                     "type": "member-joined" if is_new else "member-online",
@@ -540,8 +552,8 @@ async def _handle(ws: ServerConnection) -> None:
                     continue
                 member = room.members[user_id]
                 body = msg.get("body", {})
-                mentions = [str(u)[:64] for u in (msg.get("mentions") or [])]
-                rec = room.add_msg(user_id, member["display_name"], body, mentions,
+                # 不读/不转 mentions(元数据最小化);旧客户端仍可发送,直接忽略。
+                rec = room.add_msg(user_id, member["display_name"], body, [],
                                    pubkey=str(msg.get("pubkey", "")), sig=str(msg.get("sig", "")))
                 member["last_seen"] = time.time()
                 # 定向投递:带非空 to_user_id 时只投给该成员的 conn(密钥分发用),
@@ -624,9 +636,11 @@ async def _handle(ws: ServerConnection) -> None:
                     await _send(ws, {"type": "error", "error": "invite-denied",
                                      "diagnosable": "仅群主可设置入门密钥。"})
                     continue
-                room.invite = str(msg.get("invite", "") or "")[:64]
-                await _send(ws, {"type": "invite-set", "room": room_id, "has_invite": bool(room.invite)})
-                await _broadcast(room, {"type": "invite-updated", "room": room_id, "has_invite": bool(room.invite)})
+                _new_inv = str(msg.get("invite", "") or "")[:64]
+                room.invite_hash = _inv_hash(_new_inv)
+                room.invite = ""  # 只留 hash，不存明文
+                await _send(ws, {"type": "invite-set", "room": room_id, "has_invite": bool(room.invite_hash)})
+                await _broadcast(room, {"type": "invite-updated", "room": room_id, "has_invite": bool(room.invite_hash)})
                 _save_state()
 
             elif mtype == "revoke-invite":
@@ -638,6 +652,7 @@ async def _handle(ws: ServerConnection) -> None:
                     await _send(ws, {"type": "error", "error": "invite-denied",
                                      "diagnosable": "仅群主可吊销入门密钥。"})
                     continue
+                room.invite_hash = ""
                 room.invite = ""
                 await _send(ws, {"type": "invite-revoked", "room": room_id, "has_invite": False})
                 await _broadcast(room, {"type": "invite-updated", "room": room_id, "has_invite": False})
@@ -784,7 +799,7 @@ async def _sweep_stale_members() -> None:
                 if _purge_empty_room_history(room):
                     dirty = True
                 # 无 invite 的空壳群可直接丢掉,减少 state 体积
-                if not room.invite:
+                if not room.invite_hash:
                     _ROOMS.pop(rid, None)
                     _EMPTY_SINCE.pop(rid, None)
                     dirty = True
@@ -803,7 +818,7 @@ async def main() -> None:
         if not room.members:
             if _purge_empty_room_history(room):
                 boot_dirty = True
-            if not room.invite:
+            if not room.invite_hash:
                 _ROOMS.pop(rid, None)
                 boot_dirty = True
         else:

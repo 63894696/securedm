@@ -209,9 +209,10 @@ class ChatClient:
                    to_user_id: str = "") -> None:
         """签名并发一个任意 body 的 post(text/ctext/key-dist 共用)。"""
         sig = self.id.sign(_canonical({"room": self.room, "body": body, "user_id": self.id.user_id}))
+        # 元数据最小化:WS 不再携带 mentions(中继不存/不转)
         obj = {
             "type": "post", "room": self.room, "user_id": self.id.user_id,
-            "display_name": self.name, "body": body, "mentions": mentions or [],
+            "display_name": self.name, "body": body,
             "pubkey": base64.b64encode(self.id.pub_bytes).decode(), "sig": sig,
         }
         if to_user_id:

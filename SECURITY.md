@@ -13,7 +13,10 @@
   中继（`chatroom_relay.py`）只做定序与转发、不持有房间钥。Web UI（`securedm_web.py`）与 `chatroom_client.py`
   与 agent/席位短连接（`_group_oneshot`）均已接入 E2E。中继仍可见成员表/seq/时间等元数据；
   同 user_id 重连需持 join_secret 哈希凭据（防顶号），消息另行 Ed25519 验签。
-  群聊密文与 `invite` 落盘（0600）。
+  成员加入/离开即轮换房间钥（新人读不到旧 epoch）；中继只存 invite/join_secret 的 SHA-256（邀请码明文仅群主一次），
+  不存储/转发 mentions；群聊密文落盘 0600。中继仍不可避免看到房间号/在线成员/seq/到达时间/密文大小。
+- **页面密码学**：群聊 E2E 与身份签名依赖 WebCrypto + Ed25519（浏览器仅在 HTTPS/localhost 提供）；
+  非安全上下文（如局域网 HTTP）或旧浏览器 **fail-closed 停止加载**，不降级到明文/无签名。
 - **桌面壳**：Tauri 壳以 WebView 加载本机服务，不引入远程内容。
 
 ## 已知设计取舍

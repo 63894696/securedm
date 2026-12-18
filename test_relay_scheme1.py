@@ -70,11 +70,13 @@ def test_room_auto_invite_and_founder():
         r = chat.Room("testroom")
         assert r.invite, "新房应自动生成 invite"
         assert len(r.invite) >= 8
+        assert r.invite_hash
         # 首入者判断：无群主即 founder
         assert not r.owner, "新房无群主"
-        # 保存/恢复后 invite 保留
+        # 持久化只留哈希：to_json 不含 invite 明文
         data = r.to_json()
-        assert data["invite"] == r.invite
+        assert data["invite"] == "" and data["invite_hash"] == r.invite_hash
+        assert r.invite not in __import__("json").dumps(data, ensure_ascii=False)
 
 
 def test_invite_claimed_survives_empty_purge():
@@ -91,11 +93,12 @@ def test_invite_claimed_survives_empty_purge():
         # 空房清理（owner 重置，invite_claimed 必须保留）
         chat._purge_empty_room_history(r)
         assert r.owner == ""
-        assert r.invite, "invite 应保留"
+        assert r.invite_hash, "invite 哈希应保留"
         assert r.invite_claimed is True, "invite_claimed 不能在空房清理后回退"
         # 持久化再恢复：老字段兼容 + 新字段保留
         data = r.to_json()
         assert data["invite_claimed"] is True
+        assert data["invite_hash"] == r.invite_hash and data["invite"] == ""
 
 
 def test_default_l4_token_file_not_loaded(monkeypatch):
@@ -238,3 +241,65 @@ def test_chat_join_secret_blocks_userid_hijack():
                          "display_name": "Eve", "invite": invite, "join_secret": "guess"}])
         asyncio.run(chat._handle(ws3))
         assert any('"user_id-taken"' in x for x in ws3.sent), ws3.sent
+
+
+def test_relay_invite_stored_as_hash_only():
+    """state/to_json 不含 invite 明文(仅 hash)；join 校验用 hash；旧 state 明文 invite 可迁移。"""
+    import asyncio
+    import hashlib
+    import json
+    with tempfile.TemporaryDirectory() as td:
+        os.environ["RELAY_TOKEN_FILE"] = str(Path(td) / "nonexistent.json")
+        os.environ["CHATROOM_STATE"] = "off"
+        chat = _load("_chat_invh", "chatroom_relay.py")
+        room = "invhroom"
+        ws1 = FakeConn([{"type": "join", "room": room, "user_id": "alice",
+                         "display_name": "Alice"}])
+        asyncio.run(chat._handle(ws1))
+        j = [json.loads(x) for x in ws1.sent if '"joined"' in x][0]
+        inv = j.get("invite")
+        assert inv and j.get("has_invite") is True
+        r = chat._get_room(room)
+        assert r.invite == ""  # 明文领取一次后即清空
+        assert r.invite_hash == hashlib.sha256(inv.encode()).hexdigest()
+        tj = r.to_json()
+        assert tj.get("invite") == "" and tj.get("invite_hash") == r.invite_hash
+        assert inv not in json.dumps(tj, ensure_ascii=False)
+        # 后来者带正确 invite → 放行；带错 → invite-required
+        for good in (True, False):
+            w = FakeConn([{"type": "join", "room": room, "user_id": "bob" if good else "eve",
+                           "display_name": "X", "invite": inv if good else "wrong"}])
+            asyncio.run(chat._handle(w))
+            out = [json.loads(x) for x in w.sent]
+            assert any(o.get("type") == "joined" for o in out) is good, out
+        # 旧 state 明文 invite 迁移成 hash
+        r2 = chat.Room("oldroom")
+        r2.invite = "legacy-plain"
+        r2.invite_hash = ""
+        loaded = r2.to_json()
+        loaded["invite"] = "legacy-plain"
+        # 模拟 _load_state 迁移逻辑
+        old_inv = loaded.get("invite", "")
+        h = loaded.get("invite_hash") or chat._inv_hash(old_inv)
+        assert h == hashlib.sha256(b"legacy-plain").hexdigest()
+
+
+def test_relay_drops_mentions_metadata():
+    """post 带 mentions 时中继不存储也不广播 mentions。"""
+    import asyncio
+    import json
+    with tempfile.TemporaryDirectory() as td:
+        os.environ["RELAY_TOKEN_FILE"] = str(Path(td) / "nonexistent.json")
+        os.environ["CHATROOM_STATE"] = "off"
+        chat = _load("_chat_nom", "chatroom_relay.py")
+        room = "nomroom"
+        ws = FakeConn([{"type": "join", "room": room, "user_id": "alice", "display_name": "Alice"},
+                       {"type": "post", "room": room, "user_id": "alice", "display_name": "Alice",
+                        "body": {"kind": "text", "text": "hi"},
+                        "mentions": ["@seat-x", "secret-handle"]}])
+        asyncio.run(chat._handle(ws))
+        msgs = [json.loads(x) for x in ws.sent if '"type": "msg"' in x]
+        assert msgs, ws.sent
+        assert "mentions" not in msgs[0], msgs[0]
+        h = chat._get_room(room).history
+        assert h and "mentions" not in h[0], h[0]
