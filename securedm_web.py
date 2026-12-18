@@ -9361,7 +9361,7 @@ function connectGroupWs(){
   ws.onopen=async()=>{
     if(gen!==gState.connGen||gState.room!==room||gState.replaced){try{ws.close();}catch(e){}return;}
     let xpub='';
-    try{ xpub=GroupE2E.x25519Pub(); }catch(e){ console.warn('e2e x25519 init failed', e); }
+    try{ if(_hasSubtle()) xpub=GroupE2E.x25519Pub(); }catch(e){ console.warn('e2e x25519 init failed', e); }
     if(gen!==gState.connGen||gState.room!==room||gState.replaced){try{ws.close();}catch(e){}return;}
     const join={type:'join',room:room,user_id:gState.id.user_id,display_name:gState.displayName||window._activeUser||'anon',token:TOKEN};
     if(xpub){ join.e2e_x25519=xpub; join.suites=[2]; }
