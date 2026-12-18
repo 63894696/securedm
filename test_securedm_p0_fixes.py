@@ -131,7 +131,7 @@ def test_dedup_by_item_id_not_text():
     assert "_rendered.has('srv_'+m.id)" in src
     assert "v.getAttribute('data-opt')==='1'" in src
     assert "此处不再 _rendered.set('txt_'+dir+'_'+text, node)" in src
-    assert "const optKey='txt_me_'+t+'_'+nowTs;" in src
+    assert "const optKey='txt_me_'+t+'_'+nowTs+'_'+(++_optimisticSeq);" in src
 
 
 def test_receive_verifies_disk_and_size():

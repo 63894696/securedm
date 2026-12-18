@@ -7810,8 +7810,9 @@ async function recallMsg(node){
   }
   // 从索引与 DOM 移除
   _rendered.delete('srv_'+id);
-  const optKey='txt_me_'+text;
-  if(_rendered.get(optKey)===node) _rendered.delete(optKey);
+  for(const [k,v] of _rendered){
+    if(k.indexOf('txt_me_'+text+'_')===0 && v===node){ _rendered.delete(k); break; }
+  }
   const box=document.getElementById('msgs');
   const tip=document.createElement('div');tip.className='sys';
   tip.textContent='已撤回 · 内容已回到输入框,可编辑后重发';
@@ -9576,7 +9577,7 @@ async function sendMsg(){
   const d=_msgNode({dir:'me',text:t,ts:nowTs,quote:replySnapshot?{id:replySnapshot.id,text:replySnapshot.text}:null});
   d.setAttribute('data-opt','1');d.setAttribute('data-text',t);
   d.dataset.text=t;d.dataset.ts=nowTs;
-  const optKey='txt_me_'+t+'_'+nowTs;
+  const optKey='txt_me_'+t+'_'+nowTs+'_'+(++_optimisticSeq);
   _rendered.set(optKey, d);
   box.appendChild(d);box.scrollTop=box.scrollHeight;
   if(cur.kind==='group'){
@@ -9589,7 +9590,7 @@ async function sendMsg(){
   if(replySnapshot&&replySnapshot.id) payload.reply_to=parseInt(replySnapshot.id,10)||0;
   const r=await api('/dm/api/send',{method:'POST',body:JSON.stringify(payload)});
   if(!r.ok){
-    _rendered.delete('txt_me_'+t);
+    _rendered.delete(optKey);
     d.remove();
     restoreFail();
     const e=document.createElement('div');e.className='sys';e.textContent='发送失败:'+(r.error||'');box.appendChild(e);
