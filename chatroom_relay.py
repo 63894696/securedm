@@ -43,11 +43,15 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import sys
 import time
 from pathlib import Path
 
 import websockets
 from websockets.asyncio.server import serve, ServerConnection
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import relay_tokens as rt_tokens  # noqa: E402  (一机一 token 表；无账号)
 
 WS_HOST = os.environ.get("CHATROOM_HOST", "0.0.0.0")
 WS_PORT = int(os.environ.get("CHATROOM_PORT", "18811"))
@@ -102,6 +106,39 @@ def _token() -> str:
 
 
 _ACCESS_TOKEN = _token()
+
+
+def _token_ok(supplied: str) -> bool:
+    """令牌校验：兼容旧 _ACCESS_TOKEN，另接受 token 表中的未吊销一机一 token。
+
+    既没设 _ACCESS_TOKEN、token 表也为空时返回 True（本机测试/默认开放），
+    与改造前"服务端没配 token 就跳过校验"的行为一致。公网部署请 mint 并保留校验。
+    """
+    # 是否启用校验：设了 _ACCESS_TOKEN 或 token 表文件存在即启用。
+    # 不能用"表里有 token"判断——把最后一个 token revoke 后表会变空，
+    # 那时若退化成开放，等于吊销失效（安全漏洞）。
+    try:
+        table_enabled = rt_tokens.token_file_path().is_file()
+    except Exception:  # noqa: BLE001
+        table_enabled = False
+    if not _ACCESS_TOKEN and not table_enabled:
+        return True  # 无校验配置：保持旧的开放行为（本机测试用）
+    supplied = str(supplied or "").strip()
+    if not supplied:
+        return False
+    if _ACCESS_TOKEN:
+        try:
+            import hmac
+            if hmac.compare_digest(supplied, _ACCESS_TOKEN):
+                return True
+        except Exception:  # noqa: BLE001
+            pass
+    if table_enabled:
+        try:
+            return rt_tokens.is_valid(supplied)
+        except Exception:  # noqa: BLE001
+            return False
+    return False
 
 
 class Room:
@@ -326,7 +363,7 @@ async def _handle(ws: ServerConnection) -> None:
             mtype = msg.get("type")
 
             if mtype == "join":
-                if _ACCESS_TOKEN and msg.get("token") != _ACCESS_TOKEN:
+                if not _token_ok(msg.get("token")):
                     await _send(ws, {"type": "error", "error": "unauthorized"})
                     await ws.close(code=4001)
                     return
