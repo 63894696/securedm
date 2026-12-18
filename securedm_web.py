@@ -4584,7 +4584,13 @@ def _db_migrate_plaintext_to_encrypted(key_hex: str) -> dict[str, Any]:
     """
     import shutil
     import time
-    from sqlcipher3 import dbapi2 as _sqlcipher
+    try:
+        from sqlcipher3 import dbapi2 as _sqlcipher
+    except Exception as e:  # noqa: BLE001
+        return _err(
+            "缺少 SQLCipher 组件(sqlcipher3)",
+            f"此安装包未附带 sqlcipher3，无法把明文库加密迁移: {e!r}。口令未设置，库保持明文可用。",
+        )
 
     prefix = DM_DB_PREFIX or str(Path.home() / ".local" / "share" / "aureon" / "simplex" / f"{DM_IDENTITY}_simplex")
     parent = Path(prefix).parent
@@ -4710,10 +4716,8 @@ def api_db_unlock(password: str, totp_code: str = "") -> dict[str, Any]:
             rt.shutdown()
         except Exception:  # noqa: BLE001
             pass
-    args: dict[str, Any] = {"display_name": DM_IDENTITY}
-    if DM_DB_PREFIX:
-        args["db_prefix"] = DM_DB_PREFIX
-    r = st.call_tool("simplex_setup", args)
+    # 解锁后走 api_setup 完整启动参数(含自定义 SMP/XFTP/代理/偏好),避免解锁后退回默认配置
+    r = api_setup(DM_IDENTITY)
     if not r.get("ok"):
         return _err("解锁成功但打开加密库失败", r.get("diagnosable", r.get("error", "")))
     return _ok({"unlocked": True}, diagnosable="已解锁,聊天记录已加密打开。")
@@ -6985,7 +6989,7 @@ _PAGE = r"""<!DOCTYPE html>
 <div id="collabGuideModal"><div class="box">
   <div class="cg-hd"><b>协作入门</b><button type="button" class="x" onclick="closeCollabGuide()" style="background:var(--soft);color:var(--soft-ink);border:1px solid var(--soft-line);padding:6px 14px;border-radius:8px;cursor:pointer;font-size:13px">关闭</button></div>
   <div class="cg-bd">
-    <div style="font-size:12px;color:var(--dim);margin-bottom:10px;line-height:1.5">密信是<strong>机密协作总线</strong>：人与自带订阅的 Agent 进同一群聊（Web 群聊正文经中继转发，非 E2E；私信为端到端加密），用 <code>@席位</code> 派活。下面按顺序做；绿勾表示本机已就绪。</div>
+    <div style="font-size:12px;color:var(--dim);margin-bottom:10px;line-height:1.5">密信是<strong>机密协作总线</strong>：人与自带订阅的 Agent 进同一群聊（群聊以房间钥端到端加密；私信 SimpleX E2E），用 <code>@席位</code> 派活。下面按顺序做；绿勾表示本机已就绪。</div>
     <div class="cg-steps" id="cgSteps"></div>
     <div class="cg-detail" id="cgDetail"></div>
   </div>
@@ -8905,6 +8909,210 @@ async function groupSign(obj){
   const sig=await crypto.subtle.sign({name:'Ed25519'},gState.id.priv,gState.id.enc.encode(canon(obj)));
   return btoa(String.fromCharCode(...new Uint8Array(sig)));
 }
+
+// ── 群聊 E2E（suite=2：AES-256-GCM 房间钥 + X25519 逐人分发，与 securedm_groupchat_e2e.py 同协议）──
+// 中继只见密文；缺钥时消息显示占位且不回落明文发送。房间钥账本存本机 localStorage。
+const GroupE2E=(()=>{
+  const _enc=new TextEncoder(), _dec=new TextDecoder();
+  const HKDF_INFO=_enc.encode('securedm-roomkey-v1');
+  function b64e(buf){ const u=buf instanceof Uint8Array?buf:new Uint8Array(buf); let s=''; for(let i=0;i<u.length;i++) s+=String.fromCharCode(u[i]); return btoa(s); }
+  function b64d(s){ const bin=atob(s); const u=new Uint8Array(bin.length); for(let i=0;i<bin.length;i++) u[i]=bin.charCodeAt(i); return u; }
+  // X25519 (RFC 7748) 纯 JS BigInt 实现：不依赖浏览器 WebCrypto X25519 支持
+  const P=(1n<<255n)-19n, A24=121665n;
+  function biFromBytes(u){ let r=0n; for(let i=31;i>=0;i--) r=(r<<8n)|BigInt((u[i]||0)&255); return r; }
+  function biToBytes(x){ const u=new Uint8Array(32); for(let i=0;i<32;i++){ u[i]=Number(x&255n); x>>=8n; } return u; }
+  function modp(x){ x%=P; return x<0n?x+P:x; }
+  function powp(b,e){ let r=1n; b=modp(b); while(e>0n){ if(e&1n) r=modp(r*b); b=modp(b*b); e>>=1n; } return r; }
+  function x25519(priv,pub){
+    const k=Uint8Array.from(priv); k[0]&=248; k[31]&=127; k[31]|=64;
+    const kn=biFromBytes(k);
+    const x1=biFromBytes(pub)&((1n<<255n)-1n);
+    let x2=1n,x3=x1,z2=0n,z3=1n,swap=0;
+    for(let t=254;t>=0;t--){
+      const kt=Number((kn>>BigInt(t))&1n);
+      swap^=kt;
+      if(swap){ let tmp=x2;x2=x3;x3=tmp; tmp=z2;z2=z3;z3=tmp; }
+      swap=kt;
+      const A=modp(x2+z2), AA=modp(A*A), B=modp(x2-z2), BB=modp(B*B), E=modp(AA-BB);
+      const C=modp(x3+z3), D=modp(x3-z3), DA=modp(D*A), CB=modp(C*B);
+      x3=modp((DA+CB)*(DA+CB));
+      z3=modp(x1*(DA-CB)*(DA-CB));
+      x2=modp(AA*BB);
+      z2=modp(E*modp(AA+modp(A24*E)));
+    }
+    if(swap){ let tmp=x2;x2=x3;x3=tmp; tmp=z2;z2=z3;z3=tmp; }
+    return biToBytes(modp(x2*powp(z2,P-2n)));
+  }
+  const BASE=new Uint8Array(32); BASE[0]=9;
+  function genX25519(){ const priv=new Uint8Array(32); crypto.getRandomValues(priv); return {priv:priv, pub:x25519(priv,BASE)}; }
+  async function hkdfKey(shared){
+    const ikm=await crypto.subtle.importKey('raw', shared, 'HKDF', false, ['deriveKey']);
+    return crypto.subtle.deriveKey({name:'HKDF',hash:'SHA-256',salt:new Uint8Array(32),info:HKDF_INFO}, ikm, {name:'AES-GCM',length:256}, false, ['encrypt','decrypt']);
+  }
+  async function aesKey(keyBytes){ return crypto.subtle.importKey('raw', keyBytes, {name:'AES-GCM',length:256}, false, ['encrypt','decrypt']); }
+  async function wrapRoomKey(theirPubB64, keyBytes){
+    const eph=genX25519();
+    const shared=x25519(eph.priv, b64d(theirPubB64));
+    const wk=await hkdfKey(shared);
+    const nonce=crypto.getRandomValues(new Uint8Array(12));
+    const ct=await crypto.subtle.encrypt({name:'AES-GCM',iv:nonce}, wk, keyBytes);
+    return {eph:b64e(eph.pub), nonce:b64e(nonce), ct:b64e(ct)};
+  }
+  async function unwrapRoomKey(privBytes, ephB64, nonceB64, ctB64){
+    const shared=x25519(privBytes, b64d(ephB64));
+    const wk=await hkdfKey(shared);
+    const pt=await crypto.subtle.decrypt({name:'AES-GCM',iv:b64d(nonceB64)}, wk, b64d(ctB64));
+    return new Uint8Array(pt);
+  }
+  async function sealMsg(keyBytes, text){
+    const k=await aesKey(keyBytes);
+    const nonce=crypto.getRandomValues(new Uint8Array(12));
+    const ct=await crypto.subtle.encrypt({name:'AES-GCM',iv:nonce}, k, _enc.encode(text));
+    return {nonce:b64e(nonce), ct:b64e(ct)};
+  }
+  async function openMsg(keyBytes, nonceB64, ctB64){
+    const k=await aesKey(keyBytes);
+    const pt=await crypto.subtle.decrypt({name:'AES-GCM',iv:b64d(nonceB64)}, k, b64d(ctB64));
+    return _dec.decode(pt);
+  }
+  // 房间钥账本(持久在 localStorage，仅本机可见)
+  let book={};
+  try{ book=JSON.parse(localStorage.getItem('chatroom_roomkeys_v1')||'{}')||{}; }catch(e){ book={}; }
+  function saveBook(){ try{ localStorage.setItem('chatroom_roomkeys_v1', JSON.stringify(book)); }catch(e){} }
+  function setRoomKey(room, epoch, keyBytes){
+    epoch=Number(epoch)||0;
+    const ent=book[room]=book[room]||{curEpoch:-1, keys:{}};
+    ent.keys[epoch]=b64e(keyBytes);
+    if(epoch>ent.curEpoch) ent.curEpoch=epoch;
+    saveBook();
+  }
+  function sentEpoch(room, uid){ const ent=book[room]; return (ent&&ent.sent&&ent.sent[uid]!==undefined)?Number(ent.sent[uid]):-1; }
+  function markSent(room, uid, epoch){ const ent=book[room]; if(!ent) return; ent.sent=ent.sent||{}; ent.sent[uid]=Number(epoch)||0; saveBook(); }
+  function curKey(room){
+    const ent=book[room]; if(!ent||ent.curEpoch<0) return null;
+    const kb=ent.keys[ent.curEpoch]; if(!kb) return null;
+    return {epoch:ent.curEpoch, key:b64d(kb)};
+  }
+  function getRoomKey(room, epoch){
+    const ent=book[room]; if(!ent) return null;
+    const kb=ent.keys[epoch===undefined?ent.curEpoch:epoch];
+    return kb?b64d(kb):null;
+  }
+  // 本端长期 X25519 私钥(持久；接收 key-dist 解包用)
+  let _xPriv=null;
+  function ensureX25519(){
+    if(_xPriv) return _xPriv;
+    let kb='';
+    try{ kb=localStorage.getItem('chatroom_x25519_priv')||''; }catch(e){}
+    if(kb){ try{ const d=b64d(kb); if(d.length===32){ _xPriv=d; return _xPriv; } }catch(e){} }
+    const kp=genX25519(); _xPriv=kp.priv;
+    try{ localStorage.setItem('chatroom_x25519_priv', b64e(kp.priv)); }catch(e){}
+    return _xPriv;
+  }
+  function x25519Pub(){ return b64e(x25519(ensureX25519(), BASE)); }
+  return {b64e, b64d, ensureX25519, x25519Pub, wrapRoomKey, unwrapRoomKey, sealMsg, openMsg, setRoomKey, curKey, getRoomKey, sentEpoch, markSent};
+})();
+function _gb64(buf){ const u=buf instanceof Uint8Array?buf:new Uint8Array(buf); let s=''; for(let i=0;i<u.length;i++) s+=String.fromCharCode(u[i]); return btoa(s); }
+async function _groupVerifyMsg(m, room){
+  // true=验签通过 / false=签名无效或指纹不符 / null=无签名(旧客户端或 soft id)
+  if(!m||!m.pubkey||!m.sig) return null;
+  try{
+    const pubRaw=GroupE2E.b64d(m.pubkey);
+    const dg=await crypto.subtle.digest('SHA-256', pubRaw);
+    const fp=_gb64(dg).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'').slice(0,16);
+    if(fp!==m.user_id) return false;
+    const key=await crypto.subtle.importKey('raw', pubRaw, {name:'Ed25519'}, false, ['verify']);
+    const sig=GroupE2E.b64d(m.sig);
+    const data=new TextEncoder().encode(canon({room:room, body:m.body, user_id:m.user_id}));
+    if(await crypto.subtle.verify({name:'Ed25519'}, key, sig, data)) return true;
+    // 兼容旧版 Web(历史上只签 body)：仅正文验签通过也接受
+    try{
+      if(await crypto.subtle.verify({name:'Ed25519'}, key, sig, new TextEncoder().encode(canon(m.body)))) return true;
+    }catch(e){}
+    return false;
+  }catch(e){ return false; }
+}
+async function _distributeRoomKey(room, epoch, keyBytes, uids){
+  if(!gState.ws||gState.ws.readyState!==1||!gState.id) return;
+  const pubB64=_gb64(gState.id.pubRaw);
+  for(const uid of (uids||[])){
+    if(!uid||uid===gState.id.user_id) continue;
+    const mem=gState.members[uid];
+    if(!mem||!mem.e2e_x25519) continue;
+    try{
+      const w=await GroupE2E.wrapRoomKey(mem.e2e_x25519, keyBytes);
+      const body={kind:'key-dist',suite:2,epoch:Number(epoch)||0,room:room,to_user_id:uid,eph:w.eph,nonce:w.nonce,ct:w.ct};
+      const sig=await groupSign({room:room, body:body, user_id:gState.id.user_id});
+      if(!gState.ws||gState.ws.readyState!==1) return;
+      gState.ws.send(JSON.stringify({type:'post',room:room,user_id:gState.id.user_id,
+        display_name:gState.displayName||'',body:body,mentions:[],to_user_id:uid,pubkey:pubB64,sig:sig}));
+      GroupE2E.markSent(room,uid,epoch);
+    }catch(e){ console.warn('key-dist failed',uid,e); }
+  }
+}
+async function _groupE2EOnJoined(){
+  const room=gState.room; if(!room||!gState.id||gState.owner!==gState.id.user_id) return;
+  let cur=GroupE2E.curKey(room);
+  if(!cur){
+    const k=crypto.getRandomValues(new Uint8Array(32));
+    GroupE2E.setRoomKey(room,0,k);
+    cur={epoch:0,key:k};
+  }
+  const targets=Object.keys(gState.members).filter(u=>u!==gState.id.user_id && GroupE2E.sentEpoch(room,u)!==cur.epoch);
+  if(targets.length) await _distributeRoomKey(room,cur.epoch,cur.key,targets);
+}
+async function _rotateRoomKey(){
+  const room=gState.room; if(!room||!gState.id||!gState.ws||gState.ws.readyState!==1) return;
+  const cur=GroupE2E.curKey(room); if(!cur) return;
+  const ne=cur.epoch+1;
+  const k=crypto.getRandomValues(new Uint8Array(32));
+  GroupE2E.setRoomKey(room,ne,k);
+  const targets=Object.keys(gState.members).filter(u=>u!==gState.id.user_id);
+  await _distributeRoomKey(room,ne,k,targets);
+}
+async function _maybeSendNewMemberKey(uid){
+  if(!uid||uid===gState.id.user_id) return;
+  const m=gState.members[uid]; if(!m||!m.e2e_x25519) return;
+  const cur=GroupE2E.curKey(gState.room); if(!cur) return;
+  const owner=gState.owner||'';
+  // 群主在场由群主发；群主已不在成员表(离开)则由持钥成员代发
+  if(owner && owner!==gState.id.user_id && gState.members[owner]) return;
+  await _distributeRoomKey(gState.room, cur.epoch, cur.key, [uid]);
+}
+async function _prepareGroupMsg(m, room){
+  if(!m) return null;
+  const b=m.body||{};
+  m._verified=await _groupVerifyMsg(m, room);
+  if(b.kind==='key-dist'){
+    if(m._verified!==true) return null;          // 未验签的 key-dist 一律丢弃(防投毒)
+    const to=String(b.to_user_id||'');
+    if(to && to!==gState.id.user_id) return null; // 定向给别人的不处理
+    if(Number(b.suite)===2){
+      try{
+        const priv=GroupE2E.ensureX25519();
+        const k=await GroupE2E.unwrapRoomKey(priv, b.eph, b.nonce, b.ct);
+        GroupE2E.setRoomKey(String(b.room||room), b.epoch, k);
+        try{ setGroupConnectedSub(); }catch(e){}
+      }catch(e){ console.warn('key-dist unwrap failed', e); }
+    }
+    return null;   // key-dist 不上屏
+  }
+  if(b.kind==='ctext'){
+    m._e2e=true;
+    try{
+      const key=GroupE2E.getRoomKey(String(b.room||room), b.epoch);
+      if(!key) throw new Error('no key');
+      m._text=await GroupE2E.openMsg(key, b.nonce, b.ct);
+      m._decryptOk=true;
+    }catch(e){
+      m._text='🔒 加密消息（缺少该轮次房间密钥，暂无法显示）';
+      m._decryptOk=false;
+    }
+    return m;
+  }
+  m._text=(b&&b.text!==undefined)?b.text:JSON.stringify(b);
+  return m;
+}
 function appendGroupSys(t, opts){
   if(!gState.uiBound)return;
   const box=document.getElementById('msgs');
@@ -8939,7 +9147,7 @@ function appendGroupMsg(m, opts){
     gState.msgIds.add(m.seq);
   }
   const fromHistory=!!(opts&&opts.history);
-  const text=(m.body&&m.body.text!==undefined)?m.body.text:JSON.stringify(m.body||{});
+  const text=(m._text!==undefined)?m._text:((m.body&&m.body.text!==undefined)?m.body.text:JSON.stringify(m.body||''));
   const list=loadGroupRooms();
   const ent=list.find(x=>x.room===gState.room);
   if(ent){
@@ -8984,7 +9192,7 @@ function appendGroupMsg(m, opts){
     if(clock){ const mt=document.createElement('span');mt.className='mts';mt.textContent=clock;hd.appendChild(mt); }
     d.appendChild(hd);
   }
-  const tx=document.createElement('div');tx.className='mbody';tx.innerHTML=formatMsgBody(text);d.appendChild(tx);
+  const tx=document.createElement('div');tx.className='mbody';tx.innerHTML=(m._e2e&&m._decryptOk?'<span title="端到端加密">🔒</span> ':'')+formatMsgBody(text);d.appendChild(tx);
   if(mine&&clock){
     const ft=document.createElement('div');ft.className='mfoot';
     const mt=document.createElement('span');mt.className='mts';mt.textContent=clock;ft.appendChild(mt);
@@ -9152,7 +9360,11 @@ function connectGroupWs(){
   const ws=new WebSocket(url);gState.ws=ws;
   ws.onopen=async()=>{
     if(gen!==gState.connGen||gState.room!==room||gState.replaced){try{ws.close();}catch(e){}return;}
+    let xpub='';
+    try{ xpub=GroupE2E.x25519Pub(); }catch(e){ console.warn('e2e x25519 init failed', e); }
+    if(gen!==gState.connGen||gState.room!==room||gState.replaced){try{ws.close();}catch(e){}return;}
     const join={type:'join',room:room,user_id:gState.id.user_id,display_name:gState.displayName||window._activeUser||'anon',token:TOKEN};
+    if(xpub){ join.e2e_x25519=xpub; join.suites=[2]; }
     if(gState.pendingInvite) join.invite=gState.pendingInvite;
     ws.send(JSON.stringify(join));
     gState.wsRoom=room;
@@ -9204,11 +9416,17 @@ function connectGroupWs(){
       // 静默重连:不再刷「已重新连接」
       if(gState.uiBound){setGroupConnectedSub();renderGroupMembers();}
       requestGroupHistory(since);
+      try{ await _groupE2EOnJoined(); }catch(e){ console.warn('e2e on joined', e); }
       renderSessionList();
     }else if(msg.type==='history'){
       const batch=msg.msgs||[];
       const before=gState.msgIds.size;
-      batch.forEach(m=>appendGroupMsg(m,{history:true}));
+      for(const _m of batch){
+        const mm=await _prepareGroupMsg(_m, gState.room);
+        if(!mm) continue;
+        if(mm._verified===false){ if(gState.uiBound) appendGroupSys('⚠️ 已忽略一条签名无效的历史消息（疑似冒充）'); continue; }
+        appendGroupMsg(mm,{history:true});
+      }
       if(msg.last_seq!=null && msg.last_seq>gState.lastSeq) gState.lastSeq=msg.last_seq;
       const added=gState.msgIds.size-before;
       if(gState.uiBound){
@@ -9231,12 +9449,17 @@ function connectGroupWs(){
       // 历史只可能微调 lastTs(按消息真实时间),仍重绘以更新预览;不会因「现在」顶栏
       renderSessionList();
     }else if(msg.type==='msg'){
-      const seen=msg.seq!=null&&gState.msgIds.has(msg.seq);
-      appendGroupMsg(msg);renderSessionList();
-      if(!seen&&gState.id&&msg.user_id!==gState.id.user_id){
-        const gtxt=(msg.body&&msg.body.text!==undefined)?msg.body.text:'';
-        playIncoming('group', gtxt);
-        if(!(gState.uiBound&&cur&&cur.kind==='group'&&cur.room===gState.room)) bumpUnread('group',gState.room,1);
+      const mm=await _prepareGroupMsg(msg, gState.room);
+      if(mm&&mm._verified===false){
+        if(gState.uiBound) appendGroupSys('⚠️ 已忽略一条签名无效的消息（疑似冒充）');
+      }else if(mm){
+        const seen=mm.seq!=null&&gState.msgIds.has(mm.seq);
+        appendGroupMsg(mm);renderSessionList();
+        if(!seen&&gState.id&&mm.user_id!==gState.id.user_id){
+          const gtxt=(typeof mm._text==='string')?mm._text:'';
+          playIncoming('group', gtxt);
+          if(!(gState.uiBound&&cur&&cur.kind==='group'&&cur.room===gState.room)) bumpUnread('group',gState.room,1);
+        }
       }
     }else if(msg.type==='invite-set'||msg.type==='invite-revoked'||msg.type==='invite-updated'){
       gState.hasInvite=!!msg.has_invite;
@@ -9251,11 +9474,15 @@ function connectGroupWs(){
         appendGroupSys((msg.display_name||msg.owner)+(me?'（你）':'')+' 成为群主'+(msg.reason==='left'?'（前任离开）':''));
       }
       try{ if(typeof _gvOnOwnerChanged==='function') _gvOnOwnerChanged(); }catch(e){}
+      try{ if(gState.owner===gState.id.user_id && GroupE2E.curKey(gState.room)) await _rotateRoomKey(); }catch(e){}
       if(gState.uiBound) renderGroupMembers();
     }else if(msg.type==='member-joined'||msg.type==='member-left'||msg.type==='member-online'){
+      let _leftHadE2E=false;
       if(msg.type==='member-joined'||msg.type==='member-online'){
-        gState.members[msg.user_id]={user_id:msg.user_id,display_name:msg.display_name,online:true,is_bot:!!msg.is_bot};
+        gState.members[msg.user_id]={user_id:msg.user_id,display_name:msg.display_name,online:true,is_bot:!!msg.is_bot,
+          e2e_x25519:msg.e2e_x25519||'',e2e_pub:msg.e2e_pub||'',suites:msg.suites||[]};
       }else{
+        _leftHadE2E=!!(gState.members[msg.user_id]&&gState.members[msg.user_id].e2e_x25519);
         delete gState.members[msg.user_id];gState.muted.delete(msg.user_id);
       }
       // bot / 席位短连接进退：静默更新成员，不在对话区刷「加入/离开」
@@ -9263,7 +9490,14 @@ function connectGroupWs(){
         const why=msg.type==='member-joined'?' 加入':(msg.reason==='kicked'?' 被踢出':' 离开');
         appendGroupSys((msg.display_name||msg.user_id)+why);
       }
+      try{
+        if(msg.type==='member-joined'||msg.type==='member-online') await _maybeSendNewMemberKey(msg.user_id);
+        if(msg.type==='member-left' && _leftHadE2E && gState.owner===gState.id.user_id) await _rotateRoomKey();
+      }catch(e){ console.warn('e2e member event', e); }
       if(gState.uiBound){setGroupConnectedSub();renderGroupMembers();}
+    }else if(msg.type==='member-offline'){
+      if(gState.members[msg.user_id]) gState.members[msg.user_id].online=false;
+      if(gState.uiBound) renderGroupMembers();
     }else if(msg.type==='member-muted'){
       gState.muted.add(msg.user_id);
       if(gState.members[msg.user_id]) gState.members[msg.user_id].muted=true;
@@ -9402,9 +9636,21 @@ async function openGroupChat(room){
 }
 async function sendGroupMsg(text){
   if(!gState.ws||gState.ws.readyState!==1||!gState.id) throw new Error('群未连接');
-  const body={kind:'text',text:text};
-  const pubB64=btoa(String.fromCharCode(...new Uint8Array(gState.id.pubRaw)));
-  const sig=await groupSign(body);
+  // E2E：有房间钥则发 ctext；无钥不回落明文(宁可提示等待分发)
+  let body=null;
+  try{
+    const cur=GroupE2E.curKey(gState.room);
+    if(cur){
+      const e=await GroupE2E.sealMsg(cur.key, text);
+      body={kind:'ctext',suite:2,epoch:cur.epoch,room:gState.room,nonce:e.nonce,ct:e.ct};
+    }
+  }catch(e){ body=null; }
+  if(!body){
+    if(!_hasSubtle()) throw new Error('当前页面不是安全上下文(localhost 或 HTTPS)，浏览器未提供加密能力，无法发送端到端加密的群消息');
+    throw new Error('尚未收到本群房间密钥，无法加密发送（请等群主或群成员在线分发密钥）');
+  }
+  const pubB64=_gb64(gState.id.pubRaw);
+  const sig=await groupSign({room:gState.room, body:body, user_id:gState.id.user_id});
   let mentionWire=[];
   try{
     if(!_collabCache||!_collabCache.seats) await loadCollabSettings();

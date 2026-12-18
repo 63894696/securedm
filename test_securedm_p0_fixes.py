@@ -210,3 +210,27 @@ def test_ice_servers_configurable():
     bad = {"ice_servers": [{"urls": "turn:ok.example:3478"}, {"username": "no urls"}, "str"]}
     line = ice_line(render(cfg=bad))
     assert "turn:ok.example:3478" in line and "no urls" not in line
+
+
+def test_web_group_e2e_wired():
+    src = _read(WEB).replace("\r\n", "\n")
+    assert "const GroupE2E=(()=>{" in src
+    assert "join.e2e_x25519=xpub" in src and "join.suites=[2]" in src
+    assert "_groupVerifyMsg" in src and "crypto.subtle.verify({name:'Ed25519'}" in src
+    # 发送只发 ctext，无明文回落
+    assert "GroupE2E.sealMsg(cur.key, text)" in src
+    assert "body={kind:'ctext',suite:2,epoch:cur.epoch,room:gState.room,nonce:e.nonce,ct:e.ct}" in src
+    assert "groupSign({room:gState.room, body:body, user_id:gState.id.user_id})" in src
+    assert "尚未收到本群房间密钥" in src and "无法发送端到端加密的群消息" in src
+    # 收：key-dist 解包 + ctext 解密
+    assert "GroupE2E.unwrapRoomKey(priv, b.eph, b.nonce, b.ct)" in src
+    assert "GroupE2E.getRoomKey(String(b.room||room), b.epoch)" in src
+    assert "kind==='key-dist'" in src and "kind==='ctext'" in src
+    assert "_distributeRoomKey" in src and "_rotateRoomKey" in src
+    assert "m._text!==undefined" in src
+
+
+def test_db_unlock_uses_full_setup_args():
+    src = _read(WEB)
+    m = re.search(r"def api_db_unlock.*?\n\n\ndef ", src, re.S)
+    assert m and "api_setup(DM_IDENTITY)" in m.group(0)

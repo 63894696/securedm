@@ -9,9 +9,10 @@
 
 - **传输**：SimpleX SMP/XFTP 负责加密与转发，服务端只见密文与路由元数据。
 - **本机**：`securedm_web.py` 只监听 `127.0.0.1`（默认）。身份库、令牌与账本都在本机用户目录下。
-- **群聊**：`chatroom_client.py`/`securedm_groupchat_e2e.py`（Python 客户端库）的房间钥按成员逐个封装分发，
-  中继（`chatroom_relay.py`）只做定序与转发、不持有房间钥。**Web UI（`securedm_web.py`）的群聊尚未接入 E2E，
-  消息正文明文经中继转发，中继可见并可能落盘**；不要把敏感内容发到 Web 群聊。
+- **群聊**：房间钥按成员逐个封装分发（suite=2：X25519 ECDH + HKDF + AES-256-GCM；群主轮换），
+  中继（`chatroom_relay.py`）只做定序与转发、不持有房间钥。Web UI（`securedm_web.py`）与 `chatroom_client.py`
+  均已接入 E2E；**agent/席位短连接（`_group_oneshot`）仍为明文**（已知缺口）。中继仍可见成员表/seq/时间等元数据，
+  群聊密文与 `invite` 落盘（0600）。
 - **桌面壳**：Tauri 壳以 WebView 加载本机服务，不引入远程内容。
 
 ## 已知设计取舍

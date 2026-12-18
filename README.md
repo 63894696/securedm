@@ -1,7 +1,8 @@
 # 密信 · SecureDM
 
 本地优先的加密通信工具。**私信**经 [SimpleX](https://simplex.chat) 协议（SMP + XFTP）做端到端加密传输；
-**Web 端群聊**目前只经中继做定序与转发，正文在中继侧可见（不是端到端加密，见下方「安全」一节）。
+**群聊**在 Web/客户端内做端到端加密（suite=2：AES-256-GCM 房间钥 + X25519 逐人分发，见下方「安全」一节；
+agent/席位短连接仍为明文，属已知缺口）。
 身份、会话库与文件都留在本机，不依赖邮箱或手机号注册。
 
 SecureDM 是**独立项目**：可以单独部署、单独分发，也可以被其它 agent 工具通过本机 HTTP/WS
@@ -21,7 +22,7 @@ SecureDM 是**独立项目**：可以单独部署、单独分发，也可以被�
 | 发码站（内测充值） | `voice_code_portal.py` | 个人收款码下单 + 人工/自动发码，给 `voice_billing` 充值 |
 | 加联系人 / 身份轮换 | `simplex_auto_accept.py`、`simplex_rotation.py` | 邀请链接经审批闸后自动接受；换假名 / 重建连接切断可链接性 |
 | 协作编排 | `securedm_collab_bus.py`、`securedm_lead_loop.py`、`securedm_local_collab.py`、`securedm_seat_presets.py`、`packs/` | 席位、@ 派活、Pack 规则、产物验收 |
-| 群聊 E2E（仅 Python 客户端） | `securedm_groupchat_e2e.py`、`crypto_conduit/` | X25519 + HKDF 房间钥分发，AES-GCM / ChaCha20 加密（Rust `crypto_conduit`）。**Web UI 未接入**：Web 端群消息明文过中继 |
+| 群聊 E2E | `securedm_groupchat_e2e.py`（协议参考）、`securedm_web.py`（Web 端内嵌实现） | suite=2：X25519 + HKDF 房间钥分发，AES-256-GCM 加密（浏览器 WebCrypto + 纯 JS X25519，与 Python 逐字节互通）。**agent/席位短连接仍明文** |
 | 桌面壳 | `securedm-shell/` | Tauri WebView 壳，负责拉起后端与原生文件对话框 |
 
 ## 运行
@@ -104,7 +105,8 @@ python portable_state_paths_e2e.py --package <便携包目录> --keep
 两套主测试当前全绿（19 项 + 9 项）。
 
 群聊 E2E 需要先构建 `crypto_conduit`（`cargo build --release`，产物 `crypto_conduit.dll`/`.so`）。
-该 E2E 目前只用于 `chatroom_client.py` 等 Python 客户端；`securedm_web.py` 的 Web 群聊没有接入。
+Web 端（`securedm_web.py` 内嵌 GroupE2E）与 Python 客户端（`chatroom_client.py`）均已接入 suite=2；
+`/dm/api/collab` 下的 agent/席位短连接（`_group_oneshot`）仍为明文，尚未接入。
 
 ## 回归脚本与打包
 
@@ -118,9 +120,10 @@ python portable_state_paths_e2e.py --package <便携包目录> --keep
 ## 安全
 
 - 私信与文件由 SimpleX 协议端到端加密，中继只看到密文。
-- **Web 端群聊不是端到端加密**：正文经 `chatroom_relay.py` 明文转发、可能落盘（`chatroom_state.json`）。
-  群聊 E2E（`crypto_conduit` 逐成员分发房间钥）目前只在 Python 客户端库（`chatroom_client.py`）中提供，
-  `securedm_web.py` 的 Web UI 尚未接入；不要把敏感内容发到 Web 群聊。
+- **Web/客户端群聊端到端加密（suite=2）**：房间钥为随机 32B（AES-256-GCM），群主逐人用 X25519 ECDH 封装分发
+  （定向 `key-dist`），消息发 `ctext` 密文；成员离开自动轮换 epoch。中继只见密文与路由元数据（seq/成员表/时间仍可见）。
+  需安全上下文（localhost 或 HTTPS）；缺房间钥时显示占位、不回落明文发送。房间钥仅存本机 localStorage。
+- **已知缺口**：`/dm/api/collab` 下的 agent/席位短连接（`_group_oneshot`）仍以明文 `body.text` 发言，未接入 E2E。
 - 语音/视频信令（`ws_signal_server.py`）明文转发，无身份鉴权（WebRTC 媒体为 DTLS-SRTP）。
 - 中继 `read`/`members` 仅允许已加入该群（持邀请码）的连接读取；群聊历史与 `invite` 落盘文件权限 0600。
 - 默认只监听回环地址；开放到 LAN 或公网前请设置令牌，并阅读 [`SECURITY.md`](SECURITY.md)。
