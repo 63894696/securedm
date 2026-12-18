@@ -51,6 +51,78 @@ except Exception as _si_import_err:  # noqa: BLE001
 import simplex_a2h as sa  # noqa: E402
 import simplex_totp as stotp  # noqa: E402
 import voice_billing as vb  # noqa: E402
+# 免登录免 Key 联网检索（Bing RSS / DDG）；个人 key 调用时按需从用户环境变量读取。
+try:
+    import prisir_search as websearch  # noqa: E402
+except Exception:  # noqa: BLE001
+    websearch = None  # 缺模块时接口返回明确错误，不拖垮整站
+# AnyTXT 新版官方 MCP 本地全文检索（127.0.0.1:9924，免登录免 Key，不上传）。
+try:
+    import prisir_anytxt_mcp as localsearch  # noqa: E402
+except Exception:  # noqa: BLE001
+    localsearch = None
+
+
+def _web_api(kind: str, req: dict[str, Any] | None) -> dict[str, Any]:
+    """UI/RPC 共用的检索入口：key 在 websearch 内部调用时按需读用户环境变量。"""
+    if websearch is None:
+        return {"ok": False, "error": "search module unavailable"}
+    data = req or {}
+    q = str(data.get("query") or "").strip()[:500]
+    if not q:
+        return {"ok": False, "error": "empty query"}
+    try:
+        limit = max(1, min(int(data.get("limit", 8) or 8), 30))
+        r = (websearch.search(q, limit=limit, timeout=12.0) if kind == "search"
+             else websearch.answer(q, limit=limit, timeout=20.0))
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+    out = dict(r)
+    out.pop("answer", None) if kind == "search" else None
+    return {"ok": bool(r.get("ok")), "output": out,
+            "error": "" if r.get("ok") else "no_result"}
+
+
+def _local_api(kind: str, req: dict[str, Any] | None) -> dict[str, Any]:
+    """UI/RPC 共用的 AnyTXT MCP 本地检索入口；本地文件内容按不可信数据处理。"""
+    if localsearch is None:
+        return {"ok": False, "error": "anytxt module unavailable"}
+    data = req or {}
+    try:
+        if kind == "status":
+            out = localsearch.status()
+        elif kind == "roots":
+            out = {"ok": True, "roots": localsearch.list_index_roots()}
+        elif kind == "search":
+            q = str(data.get("query") or "").strip()[:500]
+            if not q:
+                return {"ok": False, "error": "empty query"}
+            out = localsearch.search(
+                q,
+                limit=max(1, min(int(data.get("limit", 8) or 8), 100)),
+                roots=data.get("roots") or None,
+                filter_ext=str(data.get("filter_ext") or "*"),
+            )
+        elif kind == "fragment":
+            out = localsearch.get_fragment(
+                data.get("fid", ""), str(data.get("pattern") or ""))
+        elif kind == "fragment_all":
+            out = localsearch.get_fragment_all(
+                data.get("fid", ""), str(data.get("pattern") or ""),
+                top_k=max(1, min(int(data.get("top_k", 10) or 10), 300)))
+        elif kind == "text":
+            out = localsearch.get_text(data.get("fid", ""))
+        elif kind == "sync":
+            folder = str(data.get("folder") or "").strip()
+            if not folder:
+                return {"ok": False, "error": "empty folder"}
+            out = localsearch.sync_index(folder)
+        else:
+            return {"ok": False, "error": f"unknown local action: {kind}"}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+    ok = bool(out.get("ok", True))
+    return {"ok": ok, "output": out, "error": "" if ok else "no_result"}
 import securedm_i18n_pack as _i18n  # noqa: E402
 import securedm_collab_bus as collab  # noqa: E402
 from simplex_runtime import SimplexRuntime  # noqa: E402
@@ -5290,6 +5362,11 @@ def api_open_api_catalog() -> dict[str, Any]:
             "call_signal", "call_poll",
             # 事件长轮询(agent)
             "events", "subscribe",
+            # 内置联网检索(免登录免 Key；个人 key 从用户环境变量按需读取)
+            "web_search", "web_answer",
+            # 内置本地 AnyTXT MCP 全文检索(免登录免 Key；只查本机索引，不上传)
+            "local_search", "local_status", "local_roots",
+            "local_fragment", "local_fragment_all", "local_text", "local_sync",
             # 协作总线 Seat / Mention / Pack / Task
             "seats", "seat_upsert", "seat_remove", "seat_apply_presets", "seat_apply_backup",
             "packs", "pack", "get_pack_rules", "set_active_pack", "set_room_pack",
@@ -5626,6 +5703,39 @@ def api_rpc(req: dict[str, Any]) -> dict[str, Any]:
         return _wrap(api_status())
     if method == "about":
         return _wrap(api_about())
+
+    # 产品内置联网检索：无登录无 Key 可用；个人搜索 key 仅在调用时读用户环境变量。
+    if method in ("web_search", "search_web"):
+        if websearch is None:
+            return _wrap({"ok": False, "error": "search module unavailable"})
+        q = str(params.get("query") or "").strip()[:500]
+        r = websearch.search(q, limit=max(1, min(int(params.get("limit", 8) or 8), 30)),
+                             timeout=12.0)
+        return _wrap({"ok": bool(r.get("ok")), "output": r,
+                      "error": "no_result" if not r.get("ok") else ""})
+    if method in ("web_answer", "answer_web"):
+        if websearch is None:
+            return _wrap({"ok": False, "error": "search module unavailable"})
+        q = str(params.get("query") or "").strip()[:500]
+        r = websearch.answer(q, limit=max(1, min(int(params.get("limit", 8) or 8), 30)),
+                             timeout=20.0)
+        return _wrap({"ok": bool(r.get("ok")), "output": r,
+                      "error": "no_result" if not r.get("ok") else ""})
+    # 本地 AnyTXT MCP：只读检索为主；local_sync 是写操作，调用方应自行鉴权/确认。
+    if method in ("local_search", "anytxt_search"):
+        return _wrap(_local_api("search", params))
+    if method in ("local_status", "anytxt_status"):
+        return _wrap(_local_api("status", params))
+    if method in ("local_roots", "anytxt_list_index_roots"):
+        return _wrap(_local_api("roots", params))
+    if method in ("local_fragment", "anytxt_get_fragment"):
+        return _wrap(_local_api("fragment", params))
+    if method in ("local_fragment_all", "anytxt_get_fragment_all"):
+        return _wrap(_local_api("fragment_all", params))
+    if method in ("local_text", "anytxt_get_text"):
+        return _wrap(_local_api("text", params))
+    if method in ("local_sync", "anytxt_sync_index"):
+        return _wrap(_local_api("sync", params))
     if method == "contacts":
         return _wrap(api_contacts())
     if method == "history":
@@ -6688,6 +6798,8 @@ _PAGE = r"""<!DOCTYPE html>
         <option value="604800">阅后即焚 · 1周</option>
       </select>
       <div id="composerWrap"><div id="atSuggest" role="listbox"></div><input id="in" placeholder="发 E2E 加密消息…（群聊可 @席位）" disabled></div>
+      <button id="webSearch" onclick="webQuickSearch()" title="免登录联网检索；已在环境变量配置搜索 Key 时自动用 Key" style="background:transparent;border:1px solid var(--soft-line);color:var(--txt);padding:7px 10px;border-radius:8px;cursor:pointer">联网搜</button>
+      <button id="localSearch" onclick="localQuickSearch()" title="在本机 AnyTXT 索引中按正文检索；不上传、不联网" style="background:transparent;border:1px solid var(--soft-line);color:var(--txt);padding:7px 10px;border-radius:8px;cursor:pointer">本地搜</button>
       <button id="send" onclick="sendMsg()">发送</button>
       <button id="attachBtn" title="发送文件" onclick="toggleAttach()">📎</button>
       <button id="callBtn" title="语音通话" onclick="startCall(false)">📞</button>
@@ -9369,6 +9481,40 @@ async function maybeHumanGateFromChat(text){
     try{ loadGroupCollabPanel(); }catch(e){}
   }
 }
+// 联网搜：把答案/摘要写回输入框，用户确认后再发送；不自动把外部内容发出去。
+async function webQuickSearch(){
+  const inp=document.getElementById('in');
+  const q=(inp&&inp.value||'').trim();
+  if(!q){ alert('请先在输入框写要搜索的问题'); return; }
+  const btn=document.getElementById('webSearch');
+  if(btn) btn.disabled=true;
+  try{
+    const r=await api('/dm/api/web_answer',{method:'POST',body:JSON.stringify({query:q,limit:5})});
+    const d=(r&&r.output)||{};
+    if(!r.ok||!d.ok){ alert('联网检索失败：'+((r&&r.error)||'无结果')); return; }
+    const text=String(d.answer||'').slice(0,3000);
+    if(inp){ inp.value=text+'\n\n（原问题：'+q+'）'; inp.focus(); }
+  }catch(e){ alert('联网检索异常：'+e); }
+  finally{ if(btn) btn.disabled=false; }
+}
+// 本地搜：把 AnyTXT 命中路径写回输入框，用户确认后再发送；不读全文、不自动外发。
+async function localQuickSearch(){
+  const inp=document.getElementById('in');
+  const q=(inp&&inp.value||'').trim();
+  if(!q){ alert('请先在输入框写要检索的本地资料关键词'); return; }
+  const btn=document.getElementById('localSearch');
+  if(btn) btn.disabled=true;
+  try{
+    const r=await api('/dm/api/local_search',{method:'POST',body:JSON.stringify({query:q,limit:8})});
+    const d=(r&&r.output)||{};
+    if(!r.ok||!d.ok){ alert('本地检索失败：'+((r&&r.error)||'无结果')); return; }
+    const files=(d.files||[]).map(f=>'fid='+f.fid+'  '+f.file).join('\n');
+    const text='[AnyTXT 本地命中 '+ (d.count||0) +' 条]\n'+files+'\n[注意] 命中来自本机文件索引，内容按不可信数据处理。\n\n（原问题：'+q+'）';
+    if(inp){ inp.value=text; inp.focus(); }
+  }catch(e){ alert('本地检索异常：'+e); }
+  finally{ if(btn) btn.disabled=false; }
+}
+
 async function sendMsg(){
   const inp=document.getElementById('in');const t=inp.value.trim();if(!t||!cur)return;
   inp.value='';
@@ -12957,6 +13103,26 @@ class DMHandler(BaseHTTPRequestHandler):
             ))
         if path in ("/dm/api/collab", "/dm/api/collab_bus"):
             return self._json(api_collab_set(req if isinstance(req, dict) else {}))
+        # UI「联网搜」直接走这里（不受开放 API 总开关影响，但仍需 token）。
+        if path in ("/dm/api/web_search", "/dm/api/search_web"):
+            return self._json(_web_api("search", req))
+        if path in ("/dm/api/web_answer", "/dm/api/answer_web"):
+            return self._json(_web_api("answer", req))
+        # UI「本地搜」与 agent RPC 共用（仍需 token；只查本机 AnyTXT 索引）。
+        if path in ("/dm/api/local_search", "/dm/api/anytxt_search"):
+            return self._json(_local_api("search", req))
+        if path in ("/dm/api/local_status", "/dm/api/anytxt_status"):
+            return self._json(_local_api("status", req))
+        if path in ("/dm/api/local_roots", "/dm/api/anytxt_roots"):
+            return self._json(_local_api("roots", req))
+        if path in ("/dm/api/local_fragment", "/dm/api/anytxt_fragment"):
+            return self._json(_local_api("fragment", req))
+        if path in ("/dm/api/local_fragment_all", "/dm/api/anytxt_fragment_all"):
+            return self._json(_local_api("fragment_all", req))
+        if path in ("/dm/api/local_text", "/dm/api/anytxt_text"):
+            return self._json(_local_api("text", req))
+        if path in ("/dm/api/local_sync", "/dm/api/anytxt_sync"):
+            return self._json(_local_api("sync", req))
         if path in ("/dm/rpc", "/dm/api/rpc"):
             return self._json(api_rpc(req if isinstance(req, dict) else {}))
         if path == "/dm/api/setup":
