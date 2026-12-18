@@ -638,7 +638,7 @@ def _candidate_download_dirs(rt: SimplexRuntime) -> list[Path]:
     return dirs
 
 
-def simplex_verify_file_by_manifest(contact: str, file_name: str, timeout: float = 15.0) -> dict[str, Any]:
+def simplex_verify_file_by_manifest(contact: str, file_name: str, timeout: float = 15.0, path: str = "") -> dict[str, Any]:
     """按文件名验证最近收到的文件是否带有效签名清单(供 IM 界面给收到的文件打"已验证"标)。
 
     与 simplex_verify_received_file 的差别:不需要本地路径 —— 在下载目录里按文件名找
@@ -646,10 +646,21 @@ def simplex_verify_file_by_manifest(contact: str, file_name: str, timeout: float
 
     下载目录候选 = 默认目录 + 自定义目录(若用户经 SecureDM 设过):api_receive_file 会
     把文件复制到自定义目录,只看默认目录会漏掉,见 _candidate_download_dirs。
+
+    path:可选。下载回执带来的确切落盘路径;给了就只验这个文件,不再按文件名猜,
+    避免下载目录里同名旧文件被拿来误验(审计 2026-12-07 §3)。
     """
     rt = _runtime()
     if not (rt._thread and rt._thread.is_alive()):
         return _err("SimpleX runtime 未启动", "先调 simplex_setup。")
+    if path:
+        exact = Path(path).expanduser()
+        if not exact.is_file():
+            return _err(
+                f"下载回执路径不存在: {exact}",
+                "文件可能已被移动/删除或被杀软隔离。重新下载后再校验。",
+            )
+        return simplex_verify_received_file(contact, str(exact), timeout=timeout)
     dirs = _candidate_download_dirs(rt)
     # 按文件名前缀在所有候选目录找文件(payload.bin / payload_1.bin ...),合并后按 mtime 取最新
     stem, suffix = Path(file_name).stem, Path(file_name).suffix

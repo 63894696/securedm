@@ -5764,6 +5764,7 @@ def api_rpc(req: dict[str, Any]) -> dict[str, Any]:
         return _wrap(api_verify_file(
             str(params.get("contact", "")),
             str(params.get("file_name", "")),
+            str(params.get("path", "")),
         ))
 
     # 通话信令
@@ -6163,23 +6164,53 @@ def api_receive_file(file_id: int) -> dict[str, Any]:
     # 下载成功后:若用户设过自定义保存目录,复制一份过去并在结果里带上可见路径
     if r.get("ok"):
         saved = (r.get("output") or {}).get("saved_path") or ""
+        # 二次落盘核验:工具层已查过一次,这里在返回 UI 前再 stat 一次,
+        # 杜绝「记录显示已存到但文件夹空的」——路径不存在就翻成失败,别报假成功。
+        if not saved or not Path(saved).is_file():
+            r["ok"] = False
+            r["error"] = "落盘核验失败:下载回报成功但磁盘上找不到文件 " + (saved or "(无路径)")
+            r["diagnosable"] = "查下载目录权限 / 杀软隔离 / XFTP 缓存。此记录不可当作已收到文件。"
+            r.setdefault("output", {})["display_path"] = saved
+            return r
         custom = _download_dir_path().read_text(encoding="utf-8").strip() if _download_dir_path().exists() else ""
         shown = saved
-        if custom and saved and Path(saved).is_file():
+        if custom and saved:
             try:
                 import shutil
                 Path(custom).mkdir(parents=True, exist_ok=True)
                 dest = Path(custom) / Path(saved).name
-                shutil.copy2(saved, dest)
-                shown = str(dest)
-                r.setdefault("output", {})["copied_to"] = str(dest)
+                if dest.resolve() != Path(saved).resolve():
+                    shutil.copy2(saved, dest)
+                    shown = str(dest)
+                    r.setdefault("output", {})["copied_to"] = str(dest)
             except Exception as e:  # noqa: BLE001
                 # 下载本体已成功,仅自定义目录复制失败 —— 不 raise,但要可见
                 r.setdefault("output", {})["copy_error"] = f"{type(e).__name__}: {e}"
                 note = f"(自定义目录复制失败: {e}; 文件仍在默认目录 {saved})"
                 r["diagnosable"] = (r.get("diagnosable", "") + " " + note).strip()
         r.setdefault("output", {})["display_path"] = shown
+        # 回执带真实大小与 SHA-256(由 simplex_runtime 的 rcvFileComplete 核验时计算),
+        # UI 可显示;同时给签名校验提供实测值,避免拿下载目录里的旧同名文件误验。
+        out = r.setdefault("output", {})
+        try:
+            out.setdefault("size", Path(shown).stat().st_size)
+        except OSError:
+            pass
+        digest = out.get("sha256") or ""
+        if not digest:
+            try:
+                import hashlib
+                h = hashlib.sha256()
+                with Path(shown).open("rb") as fh:
+                    for chunk in iter(lambda: fh.read(1 << 20), b""):
+                        h.update(chunk)
+                digest = h.hexdigest()
+                out["sha256"] = digest
+            except OSError:
+                pass
     return r
+
+
 
 
 def _download_dir_path() -> Path:
@@ -6222,10 +6253,12 @@ def api_set_download_dir(path: str) -> dict[str, Any]:
     return _ok({"effective": str(tgt)}, diagnosable=f"下载将保存到 {tgt}(同时在 simplex 目录留底)。")
 
 
-def api_verify_file(contact: str, file_name: str) -> dict[str, Any]:
+def api_verify_file(contact: str, file_name: str, path: str = "") -> dict[str, Any]:
     if not SECUREDM_ALLOW_FILES:
         return _files_blocked_response()
-    return si.call_tool("simplex_verify_file_by_manifest", {"contact": contact, "file_name": file_name})
+    return si.call_tool("simplex_verify_file_by_manifest", {
+        "contact": contact, "file_name": file_name, "path": path,
+    })
 
 
 def api_send_file_signed(contact: str, path: str) -> dict[str, Any]:
@@ -7732,15 +7765,34 @@ async function openChat(ct, isRefresh){
   if(!isRefresh){ box.innerHTML=''; _rendered.clear(); }
   let _newThem=false;
   let _lastDay='';
+  // 会话默认有效期提示:本端下拉框是 localStorage,与 SimpleX 联系人级偏好可能不一致。
+  try{
+    const msgs0=r.output.messages||[];
+    const lastTimed=[...msgs0].reverse().find(m=>(parseInt(m.ttl||0,10)||0)>0 || m.delete_at);
+    const sub0=document.getElementById('chatSub');
+    if(sub0){
+      if(lastTimed){
+        const ttlN=parseInt(lastTimed.ttl||0,10)||0;
+        sub0.textContent='E2E 私信 · 历史含阅后即焚'+(ttlN>0?('('+ttlN+'秒)'):'')+'，有效期以实际消息为准';
+      }else{
+        sub0.textContent='E2E 私信 · 不过期';
+      }
+    }
+  }catch(e){}
   (r.output.messages||[]).forEach(m=>{
-    // 1) 服务端去重:同一 itemId 不重复渲染
+    // 服务端消息只按 itemId 去重(itemId 是唯一权威)。
     if(m.id!=null && _rendered.has('srv_'+m.id)) return;
     if(isRefresh && m.dir==='them') _newThem=true;
-    // 2) 乐观气泡 reconcile:同方向+全文本匹配的乐观气泡,原地转正(不新增不跳侧)
-    const optKey = 'txt_'+m.dir+'_'+m.text;
-    const existing = _rendered.get(optKey);
+    let optKey='', existing=null;
+    if(m.dir==='me'){
+      for(const [k,v] of _rendered){
+        if(k.indexOf('txt_me_'+m.text+'_')===0 && v.getAttribute && v.getAttribute('data-opt')==='1'){
+          optKey=k; existing=v; break;
+        }
+      }
+    }
     if(existing){
-      // 已渲染过同文本气泡(乐观插入或上次),标记为已确认并跳过
+      _rendered.delete(optKey);
       if(m.id!=null){
         _rendered.set('srv_'+m.id, existing);
         existing.removeAttribute('data-opt');
@@ -7752,10 +7804,10 @@ async function openChat(ct, isRefresh){
     }
     if(!isRefresh) _lastDay=_appendDaySep(box, m.ts, _lastDay);
     const node=_msgNode(m);
-    node.dataset.key = m.id!=null ? ('srv_'+m.id) : optKey;
+    node.dataset.key = m.id!=null ? ('srv_'+m.id) : ('msg_'+(m.ts||Math.random()));
     box.appendChild(node);
     if(m.id!=null) _rendered.set('srv_'+m.id, node);
-    _rendered.set(optKey, node);
+    // 注意:此处不再 _rendered.set('txt_'+dir+'_'+text, node)
   });
   // 待下载文件(托管站 ALLOW_FILES=false 时不展示,亦不触发落盘下载)
   if(ALLOW_FILES){
@@ -7796,20 +7848,28 @@ function fileCard(ct,f){
     btn.disabled=true;btn.textContent='下载中…';
     const rr=await api('/dm/api/receive_file',{method:'POST',body:JSON.stringify({file_id:f.file_id})});
     btn.textContent=rr.ok?'已下载':'失败';
-    // 显示可见保存路径(自定义目录或默认目录),让用户知道文件在哪
-    if(rr.ok&&rr.output&&(rr.output.display_path||rr.output.saved_path)){
+    const out=rr.output||{};
+    if(rr.ok&&(out.display_path||out.saved_path)){
       const loc=document.createElement('div');
       loc.style.cssText='font-size:11.5px;color:var(--dim);margin-top:4px;word-break:break-all';
-      loc.textContent='已存到 '+(rr.output.display_path||rr.output.saved_path);
+      const sz=out.size?(' · '+(out.size/1024).toFixed(1)+' KiB'):'';
+      const hs=out.sha256?('\nSHA-256 '+out.sha256.slice(0,16)+'…'):'';
+      loc.textContent='已存到 '+(out.display_path||out.saved_path)+sz+hs;
+      loc.style.whiteSpace='pre-line';
       d.appendChild(loc);
+    }else if(!rr.ok){
+      const err=document.createElement('div');
+      err.style.cssText='font-size:11.5px;color:var(--bad);margin-top:4px';
+      err.textContent='下载失败:'+(rr.error||rr.diagnosable||'未知错误');
+      d.appendChild(err);
     }
-    if(rr.ok) verifyBadge(ct,f.file_name,vb);
+    if(rr.ok) verifyBadge(ct,f.file_name,vb,(out.display_path||out.saved_path||''));
   };
   return d;
 }
-async function verifyBadge(ct,fname,el){
+async function verifyBadge(ct,fname,el,path){
   el.className='vbadge pending';el.textContent='校验中…';
-  const v=await api('/dm/api/verify_file?contact='+encodeURIComponent(ct.contact_id)+'&file_name='+encodeURIComponent(fname));
+  const v=await api('/dm/api/verify_file?contact='+encodeURIComponent(ct.contact_id)+'&file_name='+encodeURIComponent(fname)+(path?('&path='+encodeURIComponent(path)):''));
   const sender='✓ 已验证来自 '+(v.output&&v.output.sender||'对方');
   if(v.ok&&v.output&&v.output.verified){
     // 已验真:若带 ℹ 合法换钥提示,作为中性说明附带(标题),不当作告警公钥变更。
@@ -8872,6 +8932,11 @@ function sessionClaimLeadership(){
   gState.replaced=false;
   gState._replacedTold=false;
   gState.joinBurst=0;
+  // 令牌/入门密钥失败后用户显式接管=重试入口,清掉失败锁
+  gState.authFailed=false;
+  gState._authErrTold=false;
+  gState._inviteErrTold=false;
+  try{ window._relayAuthFailed=false; }catch(e){}
   _hideSessionDisplaced();
 }
 function sessionTakeOver(){
@@ -9060,6 +9125,36 @@ function connectGroupWs(){
         _markGroupReplaced(msg.diagnosable||'本身份已在其他窗口进入本群，本窗已断开。点左侧会话可重新连接。');
         return;
       }
+      if(msg.error==='unauthorized'){
+        gState.authFailed=true;
+        clearTimeout(gState.reconnectTimer);
+        try{ws.close(4001);}catch(e){}
+        setCtx('群 · '+(gState.room||'')+' · 令牌不匹配');
+        const sub=document.getElementById('chatSub');
+        if(sub&&gState.uiBound) sub.textContent='中继令牌不匹配';
+        if(!gState._authErrTold){
+          gState._authErrTold=true;
+          appendGroupSys('错误:unauthorized — 本机中继令牌与服务器不匹配。请重新导入配对令牌后刷新页面(文字私信不受影响)。');
+          alert('进群失败:中继令牌不匹配(unauthorized)。\n请重新导入配对令牌后刷新页面再试。');
+        }
+        return;
+      }
+      if(msg.error==='invite-required'){
+        gState.authFailed=true;
+        clearTimeout(gState.reconnectTimer);
+        setCtx('群 · '+(gState.room||'')+' · 需要入门密钥');
+        if(!gState._inviteErrTold){
+          gState._inviteErrTold=true;
+          appendGroupSys('此群需要入门密钥。请向群主索取后填入「群设置 → 入门密钥」再进。');
+        }
+        return;
+      }
+      if(msg.error==='room-full'){
+        appendGroupSys('错误:本群已满员('+(msg.max_members||'')+'),暂时无法加入。');
+        gState.authFailed=true;
+        clearTimeout(gState.reconnectTimer);
+        return;
+      }
       appendGroupSys('错误: '+(msg.error||msg.diagnosable||JSON.stringify(msg)));
       if(msg.error==='kicked'){
         appendGroupSys('你已被移出本群');
@@ -9071,9 +9166,9 @@ function connectGroupWs(){
     if(gen!==gState.connGen)return;
     if(gState.switching)return;
     if(gState.ws===ws){gState.ws=null;gState.wsRoom='';}
-    // 4000 / 已标记 replaced:停自动重连(部分壳把 4000 收成 1006,靠前面的 error=replaced)
-    if(gState.replaced || (ev && ev.code===4000)){
-      if(!gState.replaced) _markGroupReplaced();
+    // 4000 / replaced / 401 / 403 / 本地 authFailed:停自动重连
+    if(gState.replaced || gState.authFailed || (ev && (ev.code===4000||ev.code===4001||ev.code===4003))){
+      if(!gState.replaced && !gState.authFailed) _markGroupReplaced();
       return;
     }
     setCtx('群 · '+(gState.room||'')+' · 重连中');
@@ -9290,12 +9385,13 @@ async function sendMsg(){
   const d=_msgNode({dir:'me',text:t,ts:nowTs,quote:replySnapshot?{id:replySnapshot.id,text:replySnapshot.text}:null});
   d.setAttribute('data-opt','1');d.setAttribute('data-text',t);
   d.dataset.text=t;d.dataset.ts=nowTs;
-  _rendered.set('txt_me_'+t, d);
+  const optKey='txt_me_'+t+'_'+nowTs;
+  _rendered.set(optKey, d);
   box.appendChild(d);box.scrollTop=box.scrollHeight;
   if(cur.kind==='group'){
     // 勿在此清除 data-opt:须等 WS 回显在 appendGroupMsg 里原地转正,否则会叠成两行
     try{ await sendGroupMsg(t); }
-    catch(e){ _rendered.delete('txt_me_'+t);d.remove();restoreFail();const err=document.createElement('div');err.className='sys';err.textContent='发送失败:'+e;box.appendChild(err); }
+    catch(e){ _rendered.delete(optKey);d.remove();restoreFail();const err=document.createElement('div');err.className='sys';err.textContent='发送失败:'+e;box.appendChild(err); }
     return;
   }
   const payload={contact:String(cur.contact_id),text:t,ttl};
@@ -9308,6 +9404,7 @@ async function sendMsg(){
     const e=document.createElement('div');e.className='sys';e.textContent='发送失败:'+(r.error||'');box.appendChild(e);
   }else{
     d.removeAttribute('data-opt');
+    _rendered.delete(optKey); // 已确认的消息不再占乐观 key,避免同文下一条误命中
     const iid=r.output&&r.output.item_id;
     if(iid!=null){
       _rendered.set('srv_'+iid, d);
@@ -10537,6 +10634,24 @@ function setCallStatus(msg){
   el.dataset.i18nStatus=raw;
   el.textContent=(typeof t==='function')?t(raw):raw;
 }
+// 中继鉴权失败统一处理。原来 error 分支只认 voice_quota_exhausted,unauthorized 被整个吞掉,
+// onclose 又无条件自动重连 → 表现为「点了没反应」和群里刷 unauthorized。
+// 令牌不会自己变好:失败后停掉心跳与重连,给出可执行的修复指引;刷新页面后重试。
+let _relayAuthFailedOnce=false;
+function _relayAuthFailed(kind, msg){
+  window._relayAuthFailed=true;
+  try{ if(window._wsPing){clearInterval(window._wsPing);window._wsPing=null;} }catch(e){}
+  const detail=(msg && msg.diagnosable)?String(msg.diagnosable):'';
+  const en=(typeof LANG!=='undefined' && LANG==='en');
+  const text=kind+(detail?('\n'+detail):'')+'\n'+(en
+    ? 'Text DM still works. Re-import the relay token (or fix ?token=), then reload the page.'
+    : '文字私信仍可用。请重新导入中继令牌(或修正 ?token=)后刷新页面再试。');
+  try{ setCallStatus(kind); }catch(e){}
+  if(!_relayAuthFailedOnce){
+    _relayAuthFailedOnce=true;
+    alert(text);
+  }
+}
 // 屏幕共享诊断只打 console,不污染通话状态条
 function _dbg(tag,obj){try{console.log('[屏诊] '+tag+(obj!==undefined?(' '+JSON.stringify(obj)):''));}catch(e){}}
 function showCallPanel(show){document.getElementById('callPanel').style.display=show?'block':'none';}
@@ -10640,6 +10755,10 @@ function ensureWs(onready){
         if(gvState.active) leaveGroupVoice();
         alert((msg.diagnosable||'语音频道额度不足。私信与文字群仍可用。')+'\n请在上方「加密语音通信时长剩余」旁填兑换码，兑换后再点「语音频道」。');
         _gvFocusRedeem();
+      }else if(msg.error==='unauthorized'){
+        _relayAuthFailed('中继令牌不匹配(401),语音/视频/共享屏幕不可用', msg);
+      }else if(msg.error){
+        try{ setCallStatus('中继错误:'+(msg.diagnosable||msg.error)); }catch(e){}
       }
     }else if(msg.type==='peer-joined'){
       // 语音频道按房间隔离:无 room 字段时仅当前活跃频道消费;有 room 必须匹配
@@ -10653,6 +10772,11 @@ function ensureWs(onready){
   wsSig.onclose = ()=>{
     wsReady=false; wsSig=null;
     try{ _paintSignalStatus(); }catch(e){}
+    // 鉴权失败(401)时令牌不会自己变好:停止自动重连,否则每次重连都复现 unauthorized
+    if(window._relayAuthFailed){
+      try{ if(window._wsPing){clearInterval(window._wsPing);window._wsPing=null;} }catch(e){}
+      return;
+    }
     // 自动重连(手机 Chrome 后台/网络抖动会断 WS,不重连就收不到来电)
     if(!_wsManualClose){ setTimeout(()=>{ ensureWs(()=>{
       wsJoin(_inboxRoom(window._activeUser||'me'), myPeerId, false);
@@ -12750,7 +12874,11 @@ class DMHandler(BaseHTTPRequestHandler):
         if path == "/dm/api/history":
             return self._json(api_history((q.get("contact") or [""])[0], int((q.get("limit") or [60])[0])))
         if path == "/dm/api/verify_file":
-            return self._json(api_verify_file((q.get("contact") or [""])[0], (q.get("file_name") or [""])[0]))
+            return self._json(api_verify_file(
+                (q.get("contact") or [""])[0],
+                (q.get("file_name") or [""])[0],
+                (q.get("path") or [""])[0],
+            ))
         if path == "/dm/api/a2h_status":
             return self._json(api_a2h_status())
         if path == "/dm/api/file_info":

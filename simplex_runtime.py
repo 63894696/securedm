@@ -22,6 +22,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import threading
@@ -693,10 +694,33 @@ class SimplexRuntime:
         except Exception:  # noqa: BLE001
             return None
 
+    async def reset_timed_prefs(self, contact_id: int) -> None:
+        """关闭该联系人的联系人级阅后即焚偏好(发「不过期」普通消息前调用)。
+
+        历史 bug:一旦发过 ttl 消息,_a_ensure_timed_prefs 把 timedMessages.allow=yes
+        永久留在联系人上,且没有恢复路径 → 之后所有普通消息在接收端都带 itemTimed,
+        双方显示不一致(发送端下拉框是「不过期」,接收端却标「阅后即焚」)。
+        这里每次普通消息都显式下发 allow=no,并且清掉本进程的 ttl 成功缓存,
+        保证下次再发阅后即焚时 _a_ensure_timed_prefs 会重新下发 allow=yes。
+        下发失败不阻断普通消息发送(与 _a_ensure_timed_prefs 的容错策略一致)。
+        """
+        cid = int(contact_id)
+        api = self._require_client().api
+        payload = json.dumps({"timedMessages": {"allow": "no"}}, separators=(",", ":"))
+        try:
+            await api.send_chat_cmd(f"/_set prefs @{cid} {payload}")
+        except Exception:  # noqa: BLE001
+            pass
+        for key in [k for k in self._timed_pref_ok if k[0] == cid]:
+            self._timed_pref_ok.discard(key)
+
     async def _a_send(
         self, contact_id: int, text: str, reply_to: int | None = None
     ) -> dict[str, Any]:
         api = self._require_client().api
+        # 普通消息=不过期:先关掉联系人级 timedMessages,避免之前发过阅后即焚后
+        # 接收端把普通消息也标成阅后即焚(发送端显示与接收端不一致的根因)。
+        await self.reset_timed_prefs(contact_id)
         reply = int(reply_to) if reply_to else None
         items = await api.api_send_text_message(
             ["direct", contact_id], text, in_reply_to=reply
@@ -960,13 +984,60 @@ class SimplexRuntime:
             item = evt.get("chatItem", {})
             fid = _fid_of(item)
             if fid in self._rcv_watchers:
-                fpath = (item.get("chatItem", {}) or {}).get("file", {}).get("fileSource", {}).get(
-                    "filePath"
-                )
+                ci_file = ((item.get("chatItem", {}) or {}).get("file") or {})
+                fpath = (ci_file.get("fileSource") or {}).get("filePath")
+                fname = str(ci_file.get("fileName") or "")
+                fsize = ci_file.get("fileSize")
                 # libsimplex 常返回裸文件名(相对 files_folder);拼成绝对路径便于读取
                 if fpath and not Path(fpath).is_absolute():
                     fpath = str(Path(self._file_download_dir) / fpath)
-                self._rcv_done[fid] = {"ok": True, "saved_path": fpath}
+                # rcvFileComplete 只说明下载事件完成,不代表文件真在磁盘上。
+                candidate = Path(fpath) if fpath else None
+                if (candidate is None or not candidate.is_file()) and fname:
+                    for cand in Path(self._file_download_dir).glob("*" + fname):
+                        if cand.is_file():
+                            candidate = cand
+                            break
+                if candidate is not None and candidate.is_file():
+                    try:
+                        actual_size = candidate.stat().st_size
+                    except OSError as e:  # noqa: BLE001
+                        self._rcv_done[fid] = {
+                            "ok": False, "error": f"文件已落地但无法 stat:{e!r}",
+                            "saved_path": str(candidate),
+                        }
+                        self._rcv_watchers.pop(fid, None)
+                        return
+                    try:
+                        expect = int(fsize) if fsize is not None else None
+                    except (TypeError, ValueError):
+                        expect = None
+                    if expect is not None and actual_size != expect:
+                        self._rcv_done[fid] = {
+                            "ok": False,
+                            "error": f"文件大小不符:期望 {expect} 字节,实际 {actual_size} 字节(疑似旧同名文件或下载未完成)",
+                            "saved_path": str(candidate), "size": actual_size,
+                        }
+                        self._rcv_watchers.pop(fid, None)
+                        return
+                    sha = hashlib.sha256()
+                    try:
+                        with candidate.open("rb") as fh:
+                            for chunk in iter(lambda: fh.read(1 << 20), b""):
+                                sha.update(chunk)
+                        digest = sha.hexdigest()
+                    except OSError:  # noqa: BLE001
+                        digest = ""
+                    self._rcv_done[fid] = {
+                        "ok": True, "saved_path": str(candidate),
+                        "size": actual_size, "sha256": digest,
+                    }
+                else:
+                    self._rcv_done[fid] = {
+                        "ok": False,
+                        "error": f"下载事件完成但磁盘上找不到文件:{(str(fpath) if fpath else '(事件未给路径)')}。查下载目录权限/杀软隔离/XFTP 缓存。",
+                        "saved_path": (str(fpath) if fpath else ""),
+                    }
                 self._rcv_watchers.pop(fid, None)
 
         @client.on_event("rcvFileError")
