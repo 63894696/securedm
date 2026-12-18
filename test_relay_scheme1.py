@@ -130,3 +130,67 @@ def test_default_token_auth_open():
             srv._ACCESS_TOKEN = ""
             assert srv._token_ok("") is True
             assert srv._token_ok("anything") is True
+
+
+# ---------- F2: read/members 需已加入该群 ----------
+class FakeConn(FakeWS):
+    def __init__(self, msgs, ip="10.0.0.5"):
+        super().__init__(ip)
+        self.sent = []
+        self._msgs = msgs
+        self.closed = False
+
+    async def send(self, s):
+        self.sent.append(s)
+
+    async def close(self, code=1000, reason=""):
+        self.closed = True
+
+    def __aiter__(self):
+        async def gen():
+            import json as _j
+            for m in self._msgs:
+                yield _j.dumps(m)
+        return gen()
+
+
+def test_ratelimit_signal():
+    rl = _load("_rl_sig", "relay_ratelimit.py",
+               {"RELAY_SIGNAL_WINDOW_SEC": "10", "RELAY_SIGNAL_MAX": "3"})
+    ws = FakeWS("10.0.0.9")
+    assert rl.allow_signal(ws) is True
+    assert rl.allow_signal(ws) is True
+    assert rl.allow_signal(ws) is True
+    assert rl.allow_signal(ws) is False
+    assert rl.allow_signal(FakeWS("10.0.0.10")) is True
+
+
+def test_chat_read_members_requires_membership():
+    import asyncio
+    import json
+    with tempfile.TemporaryDirectory() as td:
+        os.environ["RELAY_TOKEN_FILE"] = str(Path(td) / "nonexistent.json")
+        os.environ["CHATROOM_STATE"] = "off"
+        chat = _load("_chat_mem", "chatroom_relay.py")
+        room = chat._get_room("roomA")
+        room.members["alice"] = {"display_name": "Alice", "is_bot": False,
+                                  "conn": None, "last_seen": 0, "online": True}
+        room.add_msg("alice", "Alice", {"kind": "text", "text": "secret"}, [], "", "")
+        # 未 join 的陌生连接：read/members 得到空
+        ws = FakeConn([{"type": "read", "room": "roomA", "since_seq": 0},
+                       {"type": "members", "room": "roomA"}])
+        asyncio.run(chat._handle(ws))
+        hist = [json.loads(x) for x in ws.sent if '"history"' in x]
+        mem = [json.loads(x) for x in ws.sent if '"members"' in x]
+        assert hist and hist[0]["msgs"] == [] and hist[0]["last_seq"] == 0
+        assert mem and mem[0]["members"] == []
+        # 已 join 进入的成员：可读
+        ws2 = FakeConn([{"type": "join", "room": "roomA", "user_id": "bob",
+                         "display_name": "Bob"},
+                        {"type": "read", "room": "roomA", "since_seq": 0},
+                        {"type": "members", "room": "roomA"}])
+        asyncio.run(chat._handle(ws2))
+        hist2 = [json.loads(x) for x in ws2.sent if '"history"' in x]
+        mem2 = [json.loads(x) for x in ws2.sent if '"members"' in x]
+        assert hist2 and any(m["body"]["text"] == "secret" for m in hist2[0]["msgs"])
+        assert mem2 and any(m["user_id"] == "alice" for m in mem2[0]["members"])

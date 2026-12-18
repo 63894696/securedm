@@ -340,6 +340,10 @@ def _save_state() -> None:
     try:
         data = {rid: r.to_json() for rid, r in _ROOMS.items()}
         _STATE_FILE.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        try:
+            os.chmod(_STATE_FILE, 0o600)  # 含群消息正文与 invite 明文，仅属主可读
+        except OSError:
+            pass
     except Exception:  # noqa: BLE001
         pass
 
@@ -670,7 +674,10 @@ async def _handle(ws: ServerConnection) -> None:
             elif mtype == "read":
                 rid = str(msg.get("room", room_id))[:32]
                 room = _ROOMS.get(rid)
-                if room is None:
+                # 安全修复(2026-12-19)：仅已加入该群(且仍是成员)的连接可读历史。
+                # 之前任意连接不用 join/无邀请码，只凭群名就能 read 全部历史与成员列表。
+                if (room is None or not room_id or room_id != rid or not user_id
+                        or user_id not in room.members):
                     await _send(ws, {"type": "history", "room": rid, "msgs": [], "last_seq": 0})
                     continue
                 try:
@@ -683,9 +690,13 @@ async def _handle(ws: ServerConnection) -> None:
             elif mtype == "members":
                 rid = str(msg.get("room", room_id))[:32]
                 room = _ROOMS.get(rid)
+                if (room is None or not room_id or room_id != rid or not user_id
+                        or user_id not in room.members):
+                    await _send(ws, {"type": "members", "room": rid, "members": []})
+                    continue
                 await _send(ws, {
                     "type": "members", "room": rid,
-                    "members": room.member_list() if room else [],
+                    "members": room.member_list(),
                 })
 
             elif mtype == "ping":

@@ -30,6 +30,11 @@ CONN_MAX = _env_int("RELAY_CONN_MAX_PER_IP", 30)
 
 # ip -> deque[timestamp]
 _join_hits: dict[str, deque[float]] = defaultdict(deque)
+
+# 信令速率（per-IP）；SDP/ICE 在群语音建连时瞬时较多，上限放宽到 200/10s
+SIGNAL_WINDOW = _env_int("RELAY_SIGNAL_WINDOW_SEC", 10)
+SIGNAL_MAX = _env_int("RELAY_SIGNAL_MAX", 200)
+_signal_hits: dict[str, deque[float]] = defaultdict(deque)
 # ip -> set[connection]  (弱引用语义：断开时由调用方 release)
 _conns: dict[str, set[Any]] = defaultdict(set)
 
@@ -75,8 +80,22 @@ def release(ws: Any) -> None:
             _conns.pop(ip, None)
 
 
+def allow_signal(ws: Any) -> bool:
+    """per-IP 信令速率限制（防灌水/DoS）。超过窗口上限返回 False。"""
+    ip = peer_ip(ws)
+    now = time.time()
+    hits = _signal_hits[ip]
+    while hits and hits[0] < now - SIGNAL_WINDOW:
+        hits.popleft()
+    if len(hits) >= SIGNAL_MAX:
+        return False
+    hits.append(now)
+    return True
+
+
 def stats() -> dict[str, Any]:
     """调试用：当前各 IP 的连接数。"""
     return {"join_window_sec": JOIN_WINDOW, "join_max": JOIN_MAX,
             "conn_max_per_ip": CONN_MAX,
+            "signal_window_sec": SIGNAL_WINDOW, "signal_max": SIGNAL_MAX,
             "ips": {ip: len(s) for ip, s in _conns.items()}}

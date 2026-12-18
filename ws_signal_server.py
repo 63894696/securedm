@@ -591,7 +591,12 @@ async def _handle(ws: ServerConnection) -> None:
                 target_room = str(msg.get("room", ""))[:128] or room
                 if not target_room:
                     continue
+                # 安全加固(2026-12-19)：per-IP 信令限流；data 必须是 JSON 对象。
+                if not ratelimit.allow_signal(ws):
+                    continue
                 data = msg.get("data", {})
+                if not isinstance(data, dict):
+                    continue
                 if isinstance(data, dict) and await _handle_video_control(ws, target_room, peer, data):
                     continue
                 # 转发给目标群间里的其他人

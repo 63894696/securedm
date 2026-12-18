@@ -874,11 +874,12 @@ function applyStatic(){
   document.getElementById('dlHint').textContent = t('downloadHint');
   const we=document.getElementById('webEntries');
   if(we){
-    const tok='8x_iHQBTdKlSrvK4PSvvdKj4ltkN-Qgg';
+    // 安全修复(2026-12-19)：入口不再内嵌访问令牌（旧写法把 L4_TOKEN 明文暴露在公开页面）。
+    // 已在本机登录过的浏览器由本地令牌自动恢复；否则页面会要求粘贴自己的令牌。
     we.innerHTML=
-      '<a href="https://signal.dreamproject.qzz.io/ui/win/?token='+tok+'" style="color:var(--acc);font-weight:600">'+esc(t('openPc'))+'</a>'
+      '<a href="https://signal.dreamproject.qzz.io/ui/win/" style="color:var(--acc);font-weight:600">'+esc(t('openPc'))+'</a>'
       +'<span style="color:var(--mut)">·</span>'
-      +'<a href="https://signal.dreamproject.qzz.io/ui/pad/?token='+tok+'" style="color:var(--acc);font-weight:600">'+esc(t('openPad'))+'</a>';
+      +'<a href="https://signal.dreamproject.qzz.io/ui/pad/" style="color:var(--acc);font-weight:600">'+esc(t('openPad'))+'</a>';
   }
   document.getElementById('steps').textContent = t('steps');
   document.getElementById('labPkg').textContent = t('packages');

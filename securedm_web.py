@@ -5214,9 +5214,12 @@ def api_wipe_local_db(confirm: str = "", purge: bool = False) -> dict[str, Any]:
     )
 
 
-def api_health() -> dict[str, Any]:
+def api_health(minimal: bool = False) -> dict[str, Any]:
     rt = _rt()
     running = rt._thread is not None and rt._thread.is_alive()
+    if minimal:
+        # 未鉴权调用方只看到存活状态，不暴露 identity/端口/文件开关等配置
+        return _ok({"service": "mixin", "product": "密信", "running": running})
     return _ok({
         "service": "mixin",
         "product": "密信",
@@ -6982,7 +6985,7 @@ _PAGE = r"""<!DOCTYPE html>
 <div id="collabGuideModal"><div class="box">
   <div class="cg-hd"><b>协作入门</b><button type="button" class="x" onclick="closeCollabGuide()" style="background:var(--soft);color:var(--soft-ink);border:1px solid var(--soft-line);padding:6px 14px;border-radius:8px;cursor:pointer;font-size:13px">关闭</button></div>
   <div class="cg-bd">
-    <div style="font-size:12px;color:var(--dim);margin-bottom:10px;line-height:1.5">密信是<strong>机密协作总线</strong>：人与自带订阅的 Agent 进同一加密群，用 <code>@席位</code> 派活。下面按顺序做；绿勾表示本机已就绪。</div>
+    <div style="font-size:12px;color:var(--dim);margin-bottom:10px;line-height:1.5">密信是<strong>机密协作总线</strong>：人与自带订阅的 Agent 进同一群聊（Web 群聊正文经中继转发，非 E2E；私信为端到端加密），用 <code>@席位</code> 派活。下面按顺序做；绿勾表示本机已就绪。</div>
     <div class="cg-steps" id="cgSteps"></div>
     <div class="cg-detail" id="cgDetail"></div>
   </div>
@@ -7253,6 +7256,7 @@ function appPath(p){
   return base+p;
 }
 const TOKEN=(()=>{
+  try{ sessionStorage.removeItem('dm_recover_tried'); }catch(e){}  // 已进入真实页面=令牌有效
   // 顺序: ?token= → #token=/#t= → local/sessionStorage
   // LAN HTTP 上部分安卓浏览器(Via 等)不持久化 localStorage;若再 strip 地址栏,刷新必进「未找到本机令牌」
   let q='';
@@ -12808,6 +12812,18 @@ var APP_BASE='__APP_BASE_VALUE__';
   }
   var t='';
   try{t=localStorage.getItem('dm_token')||sessionStorage.getItem('dm_token')||'';}catch(e){}
+  if(t){
+    // 自动重试只做一次：否则令牌被轮换/失效后会无限 302 回本页。
+    var tried='';
+    try{tried=sessionStorage.getItem('dm_recover_tried')||'';}catch(e){}
+    if(tried==='1'){
+      try{localStorage.removeItem('dm_token');sessionStorage.removeItem('dm_token');}catch(e){}
+      try{sessionStorage.removeItem('dm_recover_tried');}catch(e){}
+      t='';
+    }else{
+      try{sessionStorage.setItem('dm_recover_tried','1');}catch(e){}
+    }
+  }
   if(!t){
     try{
       var h=(location.hash||'').replace(/^#/,'');
@@ -12955,6 +12971,8 @@ class DMHandler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(b)))
+        # 令牌可能来自 ?token=：禁止把带 query 的 URL 经 Referer 带给第三方
+        self.send_header("Referrer-Policy", "no-referrer")
         # 设置页/协作表单常改：禁止 WebView 缓存旧 HTML
         self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
         self.send_header("Pragma", "no-cache")
@@ -13006,7 +13024,7 @@ class DMHandler(BaseHTTPRequestHandler):
         # Path A / seat-endpoints / Electron probe: health must stay token-exempt (R1/R2).
         # Auth gate below would otherwise 401 and make hub look "down" while UI is up.
         if path == "/dm/api/health":
-            return self._json(api_health())
+            return self._json(api_health(minimal=not self._auth()))
         if path in ("/", "/dm"):
             base = self._app_base()
             if not self._auth():
