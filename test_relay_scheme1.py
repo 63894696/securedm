@@ -98,6 +98,26 @@ def test_invite_claimed_survives_empty_purge():
         assert data["invite_claimed"] is True
 
 
+def test_default_l4_token_file_not_loaded(monkeypatch):
+    """即使默认 l4_token 文件存在（web 登录令牌），中继也不该读它。"""
+    with tempfile.TemporaryDirectory() as td:
+        fake_home = Path(td)
+        token_file = fake_home / ".local" / "share" / "aureon" / "l4_token"
+        token_file.parent.mkdir(parents=True)
+        token_file.write_text("web-login-token-should-not-gate-relay", encoding="utf-8")
+        monkeypatch.setenv("HOME", str(fake_home))
+        for k in ("SECUREDM_TOKEN_FILE", "TOKEN_FILE", "L4_TOKEN"):
+            monkeypatch.delenv(k, raising=False)
+        monkeypatch.setenv("RELAY_TOKEN_FILE", str(Path(td) / "nonexistent_relay.json"))
+        sys.modules.pop("relay_tokens", None)
+        rt = _load("relay_tokens", "relay_tokens.py")
+        sys.modules["relay_tokens"] = rt
+        for name, fname in (("_ws_home", "ws_signal_server.py"), ("_chat_home", "chatroom_relay.py")):
+            srv = _load(name, fname)
+            assert srv._ACCESS_TOKEN == "", f"{fname} 不应加载默认 l4_token 文件"
+            assert srv._token_ok("") is True
+
+
 def test_default_token_auth_open():
     """方案1默认：无 _ACCESS_TOKEN、无 token 表 → 所有 token 放行。"""
     with tempfile.TemporaryDirectory() as td:

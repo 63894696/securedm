@@ -99,11 +99,26 @@ _EMPTY_SINCE: dict[str, float] = {}
 
 
 def _token() -> str:
-    try:
-        if _TOKEN_FILE.exists():
-            return _TOKEN_FILE.read_text(encoding="utf-8").strip()
-    except Exception:  # noqa: BLE001
-        pass
+    """方案1：只在显式配置时才启用令牌校验，默认完全开放。
+
+    不再回退读 ~/.local/share/aureon/l4_token —— 那是 web 登录令牌，
+    不是中继鉴权凭据；隐式读取会让"去掉 L4_TOKEN"后仍在校验，导致 401。
+    运维增强：显式设 SECUREDM_TOKEN_FILE / TOKEN_FILE 指向专用令牌文件，
+    或设 L4_TOKEN，才启用校验。
+    """
+    explicit = ""
+    for _env in ("SECUREDM_TOKEN_FILE", "TOKEN_FILE"):
+        _v = (os.environ.get(_env) or "").strip()
+        if _v:
+            explicit = _v
+            break
+    if explicit:
+        p = Path(explicit).expanduser()
+        try:
+            if p.is_file():
+                return p.read_text(encoding="utf-8").strip()
+        except Exception:  # noqa: BLE001
+            pass
     return os.environ.get("L4_TOKEN", "")
 
 
