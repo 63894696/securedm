@@ -79,26 +79,39 @@ def test_room_auto_invite_and_founder():
         assert r.invite not in __import__("json").dumps(data, ensure_ascii=False)
 
 
-def test_invite_claimed_survives_empty_purge():
-    """空房清理后 invite 保留且 invite_claimed 不回退：不能靠输房间名重新领码。"""
+def test_empty_purge_releases_room_and_resets_invite():
+    """全员离开超过宽限后整房释放(设置全清)：同名群重建为全新群(新 invite、invite_claimed 重置)。"""
+    import asyncio
+    import json
+    import time
     with tempfile.TemporaryDirectory() as td:
         os.environ["RELAY_TOKEN_FILE"] = str(Path(td) / "nonexistent.json")
         os.environ["CHATROOM_STATE"] = "off"
         chat = _load("_chat_purge", "chatroom_relay.py")
-        r = chat.Room("purgeroom")
-        assert r.invite_claimed is False, "新房邀请码未领取"
-        # 模拟首入者领取
-        r.invite_claimed = True
-        r.owner = "founder"
-        # 空房清理（owner 重置，invite_claimed 必须保留）
-        chat._purge_empty_room_history(r)
-        assert r.owner == ""
-        assert r.invite_hash, "invite 哈希应保留"
-        assert r.invite_claimed is True, "invite_claimed 不能在空房清理后回退"
-        # 持久化再恢复：老字段兼容 + 新字段保留
-        data = r.to_json()
-        assert data["invite_claimed"] is True
-        assert data["invite_hash"] == r.invite_hash and data["invite"] == ""
+        w = FakeConn([
+            {"type": "join", "room": "purgeroom", "user_id": "founder",
+             "display_name": "F", "join_secret": "sec-f"},
+            {"type": "leave", "room": "purgeroom", "user_id": "founder"},
+        ])
+        asyncio.run(chat._handle(w))
+        r = chat._get_room("purgeroom")
+        assert r.invite_claimed is True
+        assert r.invite == "", "invite 明文领取后应清空"
+        old_hash = r.to_json()["invite_hash"]
+        assert r.to_json()["invite"] == ""
+        # 宽限过期：整房释放，所有设置(含 invite/claims)清空
+        chat._EMPTY_SINCE["purgeroom"] = time.time() - (chat._EMPTY_PURGE_SEC + 1)
+        assert asyncio.run(chat._sweep_once(time.time())) is True
+        assert "purgeroom" not in chat._ROOMS
+        # 同名重建：全新群，首入者成为群主并拿新 invite
+        w2 = FakeConn([{"type": "join", "room": "purgeroom", "user_id": "newguy",
+                        "display_name": "N", "join_secret": "sec-n"}])
+        asyncio.run(chat._handle(w2))
+        j = [json.loads(x) for x in w2.sent if '"joined"' in x][0]
+        r2 = chat._get_room("purgeroom")
+        assert r2.invite_hash != old_hash
+        assert j.get("invite") and r2.invite_claimed is True
+        assert r2.banned == {} and "founder" not in r2.claims
 
 
 def test_default_l4_token_file_not_loaded(monkeypatch):
@@ -442,3 +455,54 @@ def test_chat_kick_bans_and_unban():
         # 封禁名单随 joined 回执下发
         jb = [json.loads(x) for x in wb2.sent if '"joined"' in x][0]
         assert isinstance(jb.get("banned"), list)
+
+
+def test_empty_room_released_clears_settings():
+    """全员离开超过宽限后释放房间(历史/邀请码/凭据/封禁全清空)；被踢者可重建同名群成为群主。"""
+    import asyncio
+    import json
+    import time
+    with tempfile.TemporaryDirectory() as td:
+        os.environ["RELAY_TOKEN_FILE"] = str(Path(td) / "nonexistent.json")
+        os.environ["CHATROOM_STATE"] = "off"
+        chat = _load("_chat_release", "chatroom_relay.py")
+        room = "relroom"
+        w1 = FakeConn([{"type": "join", "room": room, "user_id": "alice",
+                        "display_name": "Alice", "join_secret": "sec-a"}])
+        asyncio.run(chat._handle(w1))
+        invite = [json.loads(x) for x in w1.sent if '"joined"' in x][0]["invite"]
+        w2 = FakeConn([{"type": "join", "room": room, "user_id": "bob",
+                        "display_name": "Bob", "join_secret": "sec-b", "invite": invite}])
+        asyncio.run(chat._handle(w2))
+        r = chat._get_room(room)
+        # 踢 bob(封禁) + alice 离开(显式 leave 导致空群)
+        wk = FakeConn([
+            {"type": "join", "room": room, "user_id": "alice",
+             "display_name": "Alice", "join_secret": "sec-a"},
+            {"type": "kick", "room": room, "user_id": "alice", "target": "bob"},
+            {"type": "leave", "room": room, "user_id": "alice"},
+        ])
+        asyncio.run(chat._handle(wk))
+        assert "bob" in r.banned
+        assert not r.members
+        assert room in chat._EMPTY_SINCE
+        # 未到宽限：房间保留(不提前释放)
+        asyncio.run(chat._sweep_once(time.time()))
+        assert room in chat._ROOMS
+        # 宽限过期：整房释放(历史/邀请码/凭据/封禁全部清空)
+        chat._EMPTY_SINCE[room] = time.time() - (chat._EMPTY_PURGE_SEC + 1)
+        assert asyncio.run(chat._sweep_once(time.time())) is True
+        assert room not in chat._ROOMS
+        assert room not in chat._EMPTY_SINCE
+        # 被踢者重建同名群：全新群(新 invite、banned 空、成为群主)
+        wb = FakeConn([{"type": "join", "room": room, "user_id": "bob",
+                        "display_name": "Bob", "join_secret": "sec-b"}])
+        asyncio.run(chat._handle(wb))
+        jb = [json.loads(x) for x in wb.sent if '"joined"' in x][0]
+        assert jb.get("invite") and jb["invite"] != invite
+        assert jb.get("banned") == []
+        assert jb.get("owner") == "bob"
+        # 启动清理：无成员的空房直接释放
+        chat._ROOMS["bootroom"] = chat.Room("bootroom")
+        assert chat._boot_cleanup() is True
+        assert "bootroom" not in chat._ROOMS

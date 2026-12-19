@@ -92,7 +92,7 @@ _MAX_HISTORY = int(os.environ.get("CHATROOM_MAX_HISTORY", "500"))
 # 小群策略:中继对每条密文做 O(n) 扇出。
 # 默认 ≤30:文字仍轻松;叠加语音频道/出镜后网状或 SFU 压力更可控(50 对媒体偏高)。
 _MAX_MEMBERS = int(os.environ.get("CHATROOM_MAX_MEMBERS", "30"))
-# 离线成员超过此时长则从群移除;群无人后清空历史(仍保留 invite 密钥)。
+# 离线成员超过此时长则从群移除;群无人后释放整个房间(历史/邀请码/凭据/封禁全部清空)。
 _OFFLINE_DROP_SEC = int(os.environ.get("CHATROOM_OFFLINE_DROP_SEC", "90"))
 _EMPTY_PURGE_SEC = int(os.environ.get("CHATROOM_EMPTY_PURGE_SEC", "30"))
 # room_id -> 变为空群的时间戳;0=当前非空
@@ -182,17 +182,18 @@ class Room:
         _inv0 = secrets.token_urlsafe(6)
         self.invite: str = _inv0
         self.invite_hash: str = _inv_hash(_inv0)
-        # 邀请码是否已被首入者领取。空群清理会重置 owner 但保留 invite，
-        # 若用 owner 判断首入，群空了之后任何人输群名都能进并领码 → 门禁失效。
-        # 这个标志持久化且不被空群清理重置。
+        # 邀请码是否已被首入者领取(首入者=群主,拿 invite 明文)。
+        # 仅在同一房间对象生命周期内有效：所有成员离开超过宽限后整个房间被释放
+        # (历史/邀请码/凭据/封禁全部清空)，同名群再被 join 时按全新群重建。
         self.invite_claimed: bool = False
         self.owner: str = ""   # 群主 user_id:当前在场成员中首位加入者;离开即释放(空群不长期占坑)
         self.muted: set[str] = set()  # 群主禁言的 user_id
         # 身份凭据(防同 user_id 顶号/冒名):user_id -> sha256(join_secret)。
         # 首次入群登记；之后同 user_id 必须出示同一 secret 才能 join(含离线后重连)。
-        # 与成员表分离保存:成员离开后仍保留,防止身份空窗期被陌生人抢占。
+        # 与成员表分离保存:成员离开后仍保留,防止身份空窗期被陌生人抢占
+        # (所有成员离开并释放房间后随房间一起清空)。
         self.claims: dict[str, str] = {}
-        # 封禁名单:被群主踢出的 user_id -> {display_name, ts}。持久化(空群清理也保留)。
+        # 封禁名单:被群主踢出的 user_id -> {display_name, ts}。持久化(随房间释放而清空)。
         # 封禁期间 join 直接拒绝(error=banned);仅群主 unban 解除;改/清 invite 不自动解封。
         self.banned: dict[str, dict] = {}
 
@@ -335,18 +336,6 @@ async def _broadcast(room: Room, msg: dict, exclude: ServerConnection | None = N
             await conn.send(text)
         except Exception:  # noqa: BLE001
             pass
-
-
-def _purge_empty_room_history(room: "Room") -> bool:
-    """空群清理历史(服务器落盘那份)。保留 invite/invite_claimed/claims/banned,重置 seq/owner/muted。
-    注意：invite_claimed 必须保留，否则群空了之后任何人输群名都能重新领邀请码；
-    banned 也必须保留，否则被踢者可在群空窗口期重新加入。返回是否有改动。"""
-    changed = bool(room.history or room.seq or room.owner or room.muted)
-    room.history = []
-    room.seq = 0
-    room.owner = ""
-    room.muted.clear()
-    return changed
 
 
 def _note_room_occupancy(room: "Room") -> None:
@@ -813,74 +802,80 @@ async def _handle(ws: ServerConnection) -> None:
                     _save_state()
 
 
+async def _sweep_once(now: float) -> bool:
+    """一轮清理:踢掉过期离线成员;空群超过宽限则彻底释放房间(历史/邀请码/凭据/封禁全清空)。
+    返回是否有改动(调用方负责 _save_state)。"""
+    dirty = False
+    for rid, room in list(_ROOMS.items()):
+        dropped: list[tuple[str, str, bool]] = []
+        for uid, m in list(room.members.items()):
+            if m.get("online") and m.get("conn") is not None:
+                continue
+            last = float(m.get("last_seen") or 0)
+            if now - last < _OFFLINE_DROP_SEC:
+                continue
+            display = m.get("display_name", uid)
+            is_bot = bool(m.get("is_bot"))
+            room.members.pop(uid, None)
+            room.muted.discard(uid)
+            dropped.append((uid, display, is_bot))
+        for uid, display, is_bot in dropped:
+            dirty = True
+            await _broadcast(room, {
+                "type": "member-left", "user_id": uid,
+                "display_name": display, "reason": "timeout",
+                "is_bot": is_bot,
+            })
+            oc = await _on_member_removed(room, uid)
+            if oc:
+                await _broadcast(room, oc)
+        _note_room_occupancy(room)
+        empty_at = _EMPTY_SINCE.get(rid)
+        if empty_at and not room.members and (now - empty_at) >= _EMPTY_PURGE_SEC:
+            # 全员离开超过宽限:释放该群占用的资源——历史、邀请码、join 凭据、封禁名单
+            # 等所有设置一并清空(_ROOMS + state)。同名群之后再被 join 按全新群重建
+            # (首入者成为群主并拿新 invite);被踢者因此也可重建同名群/成为群主(设计如此)。
+            _ROOMS.pop(rid, None)
+            _EMPTY_SINCE.pop(rid, None)
+            dirty = True
+    return dirty
+
+
 async def _sweep_stale_members() -> None:
-    """定期:踢掉过期离线成员;空群超过 EMPTY_PURGE_SEC 则清历史落盘。"""
+    """定期清理:过期离线成员 / 释放空群并落盘。"""
     while True:
         await asyncio.sleep(15)
-        now = time.time()
-        dirty = False
-        for rid, room in list(_ROOMS.items()):
-            dropped: list[tuple[str, str, bool]] = []
-            for uid, m in list(room.members.items()):
-                if m.get("online") and m.get("conn") is not None:
-                    continue
-                last = float(m.get("last_seen") or 0)
-                if now - last < _OFFLINE_DROP_SEC:
-                    continue
-                display = m.get("display_name", uid)
-                is_bot = bool(m.get("is_bot"))
-                room.members.pop(uid, None)
-                room.muted.discard(uid)
-                dropped.append((uid, display, is_bot))
-            for uid, display, is_bot in dropped:
-                dirty = True
-                await _broadcast(room, {
-                    "type": "member-left", "user_id": uid,
-                    "display_name": display, "reason": "timeout",
-                    "is_bot": is_bot,
-                })
-                oc = await _on_member_removed(room, uid)
-                if oc:
-                    await _broadcast(room, oc)
-            _note_room_occupancy(room)
-            empty_at = _EMPTY_SINCE.get(rid)
-            if empty_at and not room.members and (now - empty_at) >= _EMPTY_PURGE_SEC:
-                if _purge_empty_room_history(room):
-                    dirty = True
-                # 无 invite 的空壳群可直接丢掉,减少 state 体积
-                if not room.invite_hash:
-                    _ROOMS.pop(rid, None)
-                    _EMPTY_SINCE.pop(rid, None)
-                    dirty = True
-        if dirty:
+        if await _sweep_once(time.time()):
             _save_state()
 
 
-async def main() -> None:
-    _load_state()
-    # 落盘态无 conn:成员一律离线。无成员的空群启动即清历史;有离线成员的留给 sweep。
+def _boot_cleanup() -> bool:
+    """启动清理:落盘房间连接置离线;无成员的空群直接释放(与宽限后释放一致)。
+    返回是否有改动。"""
     boot_dirty = False
     for rid, room in list(_ROOMS.items()):
         for m in room.members.values():
             m["online"] = False
             m["conn"] = None
         if not room.members:
-            if _purge_empty_room_history(room):
-                boot_dirty = True
-            if not room.invite_hash:
-                _ROOMS.pop(rid, None)
-                boot_dirty = True
+            _ROOMS.pop(rid, None)
+            boot_dirty = True
         else:
             # 当作刚离线,从现在起算 drop 宽限
             for m in room.members.values():
                 m["last_seen"] = time.time()
-    if boot_dirty:
+    return boot_dirty
+
+
+async def main() -> None:
+    _load_state()
+    if _boot_cleanup():
         _save_state()
     state_note = f"state={_STATE_FILE}" if _STATE_FILE else "state=off"
     async with serve(_handle, WS_HOST, WS_PORT):
         print(
             f"3.B 群聊中继就绪: ws://{WS_HOST}:{WS_PORT}  "
-            f"(群+定序+成员+历史≤{_MAX_HISTORY}, 空群{_EMPTY_PURGE_SEC}s清史, "
+            f"(群+定序+成员+历史≤{_MAX_HISTORY}, 空群{_EMPTY_PURGE_SEC}s释放, "
             f"token 认证, {state_note})"
         )
         asyncio.create_task(_sweep_stale_members())
