@@ -20,6 +20,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import secrets
@@ -339,6 +340,22 @@ def _rate_ok(ip: str) -> bool:
     return True
 
 
+_LOOKUP_RATE: dict[str, list[float]] = {}
+_LOOKUP_RATE_WINDOW = 60.0
+_LOOKUP_RATE_MAX = 90   # 页面轮询约 15/min；留余量但挡批量枚举
+
+
+def _lookup_rate_ok(ip: str) -> bool:
+    now = time.time()
+    bucket = [t for t in _LOOKUP_RATE.get(ip, []) if now - t < _LOOKUP_RATE_WINDOW]
+    if len(bucket) >= _LOOKUP_RATE_MAX:
+        _LOOKUP_RATE[ip] = bucket
+        return False
+    bucket.append(now)
+    _LOOKUP_RATE[ip] = bucket
+    return True
+
+
 def _pkg(cfg: dict[str, Any], pid: str) -> dict[str, Any] | None:
     for p in cfg.get("packages") or []:
         if isinstance(p, dict) and str(p.get("id")) == pid:
@@ -465,7 +482,7 @@ def create_order(
                     "used": used,
                     "window_hours": round(ORDER_CREATE_IP_WINDOW / 3600.0, 2),
                 }
-        oid = "VO" + secrets.token_hex(4).upper()
+        oid = "VO" + secrets.token_hex(8).upper()   # 64-bit 熵(原 4 字节可被枚举)
         days = cfg.get("code_days")
         try:
             days_i = int(days) if days is not None else vb.days_until_campaign_end()
@@ -781,7 +798,7 @@ const UI={
     packages:'套餐', pay:'支付方式', note:'付款备注 / 昵称（可选）', notePh:'方便人工对账',
     create:'生成订单并显示收款码', oidLab:'订单号（付款备注请填这个）',
     paid:'我已付款（提交待确认）', poll:'查询发码状态',
-    lookup:'已有订单？直接查询：', lookupPh:'订单号 VOxxxxxxxx', lookupBtn:'查询',
+    lookup:'已有订单？直接查询：', lookupPh:'订单号 VOxxxxxxxxxxxxxxxx', lookupBtn:'查询',
     personalQr:'个人收款码', minutesUnit:'分钟',
     needPick:'请先选择套餐和支付方式', needOid:'请输入订单号',
     confirmed:'已确认到账', copyCode:'复制兑换码', copied:'已复制',
@@ -797,7 +814,7 @@ const UI={
     packages:'Packages', pay:'Payment method', note:'Payment note / nickname (optional)', notePh:'Helps manual reconciliation',
     create:'Create order & show QR code', oidLab:'Order ID (put this in the payment note)',
     paid:'I’ve paid (submit for review)', poll:'Check code status',
-    lookup:'Already have an order? Look up:', lookupPh:'Order ID VOxxxxxxxx', lookupBtn:'Look up',
+    lookup:'Already have an order? Look up:', lookupPh:'Order ID VOxxxxxxxxxxxxxxxx', lookupBtn:'Look up',
     personalQr:'Personal QR code', minutesUnit:'min',
     needPick:'Please select a package and payment method first', needOid:'Enter an order ID',
     confirmed:'Payment confirmed', copyCode:'Copy redeem code', copied:'Copied',
@@ -1179,13 +1196,13 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def _client_ip(self) -> str:
-        # 公网经 nginx 反代时 socket 对端是 127.0.0.1,须读转发头
-        xff = (self.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
-        if xff:
-            return _normalize_ip(xff)
+        # 仅信任反代设置的头：优先 X-Real-IP；XFF 取最后一跳(nginx 已用 $remote_addr 覆盖)
         xri = (self.headers.get("X-Real-IP") or "").strip()
         if xri:
             return _normalize_ip(xri)
+        xff = (self.headers.get("X-Forwarded-For") or "").split(",")[-1].strip()
+        if xff:
+            return _normalize_ip(xff)
         return _normalize_ip(self.client_address[0] if self.client_address else "?")
 
     def _json(self, obj: dict[str, Any], code: int = 200) -> None:
@@ -1263,14 +1280,11 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(data)
             return
         if path == "/api/health":
-            return self._json({
-                "ok": True,
-                "billing": vb.billing_enabled(),
-                "admin_token_set": bool(ADMIN_TOKEN),
-                "assets": str(ASSETS),
-                "auto_approve": get_auto_approve_settings(),
-            })
+            return self._json({"ok": True})
         if path == "/api/order":
+            if not _lookup_rate_ok(self._client_ip()):
+                return self._json({"ok": False, "error": "rate_limited",
+                                   "diagnosable": "查询过于频繁，请稍后再试"}, 429)
             oid = (q.get("id") or [""])[0].strip().upper()
             return self._json(get_order(oid))
         if path == "/api/admin/pending":
@@ -1319,7 +1333,7 @@ class Handler(BaseHTTPRequestHandler):
                 snap = vb.grant_seconds(
                     account,
                     seconds,
-                    note=f"portal-consume:{code}",
+                    note=f"portal-consume:{hashlib.sha256(code.encode()).hexdigest()[:16]}",
                     source="portal_consume",
                 )
                 info["granted_account"] = account

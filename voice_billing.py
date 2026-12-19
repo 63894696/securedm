@@ -29,6 +29,7 @@ CLI:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import secrets
@@ -131,6 +132,11 @@ def _save(data: dict[str, Any]) -> None:
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     tmp.replace(path)
+
+
+def _code_tag(code: str) -> str:
+    """审计/备注里不落兑换码明文(仅不可逆短哈希,便于对账)。"""
+    return hashlib.sha256(("voice-code:" + str(code or "")).encode("utf-8")).hexdigest()[:16]
 
 
 def _audit(event: str, **fields: Any) -> None:
@@ -347,7 +353,8 @@ def mint_codes(
                 row["expires_days"] = int(days)  # type: ignore[arg-type]
             data["codes"][code] = row
             codes.append(code)
-            _audit("mint", code=code, minutes=minutes, note=note, expires_at=expires_at)
+            _audit("mint", code_tag=_code_tag(code), minutes=minutes, note=note,
+                   expires_at=expires_at)
         _save(data)
     return codes
 
@@ -389,7 +396,7 @@ def consume_code(code: str, *, used_by: str = "consume") -> tuple[bool, dict[str
         ok, info = _take_code(data, code, used_by=used_by)
         if ok:
             _save(data)
-            _audit("consume_code", code=code, seconds=info.get("seconds"), used_by=used_by)
+            _audit("consume_code", code_tag=_code_tag(code), seconds=info.get("seconds"), used_by=used_by)
         return ok, info
 
 
@@ -408,7 +415,7 @@ def redeem(account: str, code: str) -> tuple[bool, dict[str, Any]]:
         cur["balance_sec"] = int(cur.get("balance_sec") or 0) + seconds
         _stamp_balance_expiry(cur)
         _save(data)
-        _audit("redeem", account=account, code=code, seconds=seconds)
+        _audit("redeem", account=account, code_tag=_code_tag(code), seconds=seconds)
         snap = plan_snapshot(account)
         snap["ok"] = True
         snap["redeemed_sec"] = seconds

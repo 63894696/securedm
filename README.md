@@ -156,6 +156,11 @@ Web 端（`securedm_web.py` 内嵌 GroupE2E）、Python 客户端（`chatroom_cl
   前端 join 优先用本机记住的入门密码；群主改/设密码只挡新加入者，不再把现有成员锁在群外。
 - **踢出即封禁**：`kick` 同时把该 `user_id` 记入 `banned`（持久化）；被踢者重新 join 直接拒绝
   （`error=banned`），仅群主 `unban` 解除（改/清 invite 不自动解封）。封禁名单随 `joined` 下发、仅群主可见可解封。
+- **语音计费/充值数据**：账本/审计/订单/门户配置在 VPS 上为 `0600`（目录 `0700`，仅 root/服务进程可读）；
+  审计日志与发放备注不落兑换码明文（只存 `sha256("voice-code:"+code)[:16]` 的 `code_tag`）；
+  订单号 `VO`+16 hex（64-bit 熵，原 8 hex 可枚举）；`GET /voice-pay/api/order` 每 IP 90 次/60 秒限速；
+  `/api/health` 仅 `{ok:true}`；nginx 用 `$remote_addr` 覆盖 `X-Forwarded-For`、门户优先读 `X-Real-IP`
+  （防伪造 XFF 绕过限速）；管理员口令仅在 `/etc/default/voice-code-portal`（0600）。
 - **全员离开即释放**：显式离开/离线超时后群无人，超过 `CHATROOM_EMPTY_PURGE_SEC`（默认 30 秒）整个房间被释放
   （内存与 state 中移除：历史、邀请码、join 凭据、封禁名单全部清空）；同名群再被 join 时按全新群重建
   （首入者成为群主并拿新 invite）。被踢者因此在群释放后可重建/进入同名新群并成为群主（设计如此）。
