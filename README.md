@@ -130,6 +130,12 @@ Web 端（`securedm_web.py` 内嵌 GroupE2E）、Python 客户端（`chatroom_cl
   非群主不向新成员发钥（群主离线时新成员等到群主上线后再轮换分发）；成员离开群主同样轮换。
 - **非安全上下文 fail-closed**：页面加载即检查 WebCrypto + Ed25519；局域网 HTTP 等非安全上下文或旧浏览器
   直接停止加载（不降级到无签名/明文）。请用 `https://` 反代、`localhost` 或桌面客户端。
+- **语音频道成员鉴权**：`voice-*` 房间 join 必须带群内身份 `user_id` + `pubkey` + Ed25519 签名
+  （`canon({type:"voice-join",room,user_id,peer,ts})`，指纹==`user_id`，`peer=="u-"+user_id`，时间窗 ±180s）；
+  服务端核对 chatroom state 的 `claims`/`members` 且不在 `banned`，否则 `voice-member-required` 拒绝。
+  跨房 `signal` 不能投进 `voice-*`（语音房须同房成员互发），未 join 的连接不能发 `signal`；客户端只处理
+  `allowedPeers`（服务端已认证公告的 peer）的信令后才 addTrack/offer。公网部署请给 ws-signal 配
+  `SECUREDM_TOKEN_FILE`（否则匿名可连 `/ws`，仅剩语音成员校验挡 voice 房）。
 - **中继元数据**：结构上中继仍必须知道房间号、在线成员/`user_id`（鉴权、防顶号、群主/管理）、消息序号与到达时间、
   密文大小；已最小化：`invite`/`join_secret` 只存 SHA-256（邀请码明文只发给群主一次、不写 state）、
   不再传输/存储 `mentions`、正文为 E2E 密文。要彻底去掉成员表/seq/时间需放弃定序/同步/管理，未采用。

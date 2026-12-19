@@ -11573,13 +11573,23 @@ function _gvStripPeerVideo(peerId){
     }
   }catch(e){}
 }
-function wsJoin(room, peer, isCallRoom){
+async function wsJoin(room, peer, isCallRoom){
   if(wsSig && wsReady){
     if(isCallRoom===true) currentRoom = room;
     const payload={type:'join', room, peer, token: TOKEN};
     // 群语音频道带上 account,供服务端套餐门禁;私信群不扣费
     if(String(room||'').indexOf('voice-')===0){
       payload.account=_gvAccountId();
+      // 语音房成员凭证：群内身份 user_id + 身份公钥 + 对 {type:'voice-join',room,user_id,peer,ts} 的 Ed25519 签名
+      try{
+        if(gState && gState.id && gState.id.user_id && gState.id.pubRaw && gState.id.priv){
+          payload.user_id=gState.id.user_id;
+          payload.pubkey=_gb64(gState.id.pubRaw);
+          payload.ts=Math.floor(Date.now()/1000);
+          payload.sig=await groupSign({type:'voice-join',room:room,user_id:gState.id.user_id,peer:peer,ts:payload.ts});
+        }
+      }catch(e){ console.warn('voice join sig', e); }
+      if(!(wsSig && wsReady)) return;
     }
     wsSig.send(JSON.stringify(payload));
   }
@@ -11600,6 +11610,7 @@ const GV_SOFT_MAX = 12; // 网状质量建议;硬上限=群人数上限
 const gvState={
   active:false, room:'', chatRoom:'', muted:true, localStream:null,
   peers:new Map(), // peerId -> {pc, audio, videoEl}
+  allowedPeers:new Set(), // 服务端已认证公告的语音 peer(仅这些可对我 offer/answer/ice)
   micQueueMode:false, floor:'', queue:[], // 麦序:floor=持麦人 peerId
   camOn:false, screenOn:false, videoStream:null, screenStream:null,
   videoPubs:new Map(), // peerId -> 'cam'|'screen'  (全频道同时仅一路)
@@ -12084,6 +12095,7 @@ async function onGvJoined(peers){
   await _gvEnsureLocal();
   // 以服务端名单为准:清掉不在列表里的本地 peer(防旧会话残留芯片)
   const want=new Set((peers||[]).map(String).filter(p=>p&&p!==myPeerId));
+  gvState.allowedPeers=new Set(want);
   [...gvState.peers.keys()].forEach(pid=>{ if(!want.has(pid)) onGvPeerLeft(pid); });
   want.forEach(pid=>_gvOfferTo(pid));
   if(_gvAmOwner()) _gvBroadcastPolicy();
@@ -12092,11 +12104,13 @@ async function onGvJoined(peers){
 }
 function onGvPeerJoined(peerId){
   if(!peerId || peerId===myPeerId) return;
+  if(gvState.allowedPeers) gvState.allowedPeers.add(peerId);
   _gvOfferTo(peerId);
   if(_gvAmOwner()) _gvBroadcastPolicy(peerId);
   _gvRenderPeers();
 }
 function onGvPeerLeft(peerId){
+  if(gvState.allowedPeers) gvState.allowedPeers.delete(peerId);
   const info=gvState.peers.get(peerId);
   if(!info) return;
   try{ info.pc.close(); }catch(e){}
@@ -12116,6 +12130,8 @@ function onGvPeerLeft(peerId){
 }
 async function handleGroupVoiceSignal(from, sig){
   if(!gvState.active || !sig || !from) return;
+  // 只接受服务端(server)或本房间已认证公告 peer 的信令(防未加入/已被踢 peer 注入并触发 addTrack 推流)
+  if(from!=='server' && !(gvState.allowedPeers && gvState.allowedPeers.has(from))) return;
   if(sig.to && sig.to!==myPeerId) return;
   // 服务端视频槽回执(from=server)须先于 from===me 过滤
   if(sig.type==='video-claim-ok' || sig.type==='video-claim-denied'){
@@ -12359,6 +12375,7 @@ async function joinGroupVoice(){
     // 进频前清空本地名单,避免上一频道芯片残留
     gvState.peers.forEach((info)=>{ try{info.pc.close();}catch(e){} try{if(info.audio)info.audio.remove();}catch(e){} });
     gvState.peers.clear();
+    gvState.allowedPeers=new Set();
     wsJoin(gvState.room, myPeerId, false);
     _gvSetStatus(t(gvState.muted?'已进频道(已静音) · Ctrl+M 开麦':'已进频道,等待其他人…'));
   }catch(e){
@@ -12451,6 +12468,7 @@ function leaveGroupVoice(){
     try{ if(info.videoEl) info.videoEl.remove(); }catch(e){}
   });
   gvState.peers.clear();
+  gvState.allowedPeers=new Set();
   gvState.videoPubs.clear();
   if(gvState.localStream){
     try{ gvState.localStream.getTracks().forEach(t=>t.stop()); }catch(e){}

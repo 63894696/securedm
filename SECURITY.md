@@ -22,6 +22,9 @@
   指纹==user_id）才用于 wrap 房间钥；中继替换成员公钥无法让其解包 key-dist（未签名/验签败的公钥被忽略）。
 - **页面密码学**：群聊 E2E 与身份签名依赖 WebCrypto + Ed25519（浏览器仅在 HTTPS/localhost 提供）；
   非安全上下文（如局域网 HTTP）或旧浏览器 **fail-closed 停止加载**，不降级到明文/无签名。
+- **语音频道**：`voice-*` join 需群成员身份签名（chatroom state 的 claims/members 且不在 banned，
+  指纹==user_id，peer 绑定，时间窗）；跨房 signal 不能注入 voice 房，未 join 连接不能发 signal；
+  客户端仅接受已认证公告 peer 的信令后才对其实例 addTrack。公网部署应为 ws-signal 配置 `SECUREDM_TOKEN_FILE`。
 - **桌面壳**：Tauri 壳以 WebView 加载本机服务，不引入远程内容。
 
 ## 已知设计取舍

@@ -35,14 +35,22 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import hashlib
 import json
 import os
+import re
 import sys
 import time
 from pathlib import Path
 
 import websockets
 from websockets.asyncio.server import serve, ServerConnection
+
+try:
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+except Exception:  # noqa: BLE001
+    Ed25519PublicKey = None  # 缺依赖时语音房 fail-closed
 
 _HERE = Path(__file__).resolve().parent
 if str(_HERE) not in sys.path:
@@ -159,6 +167,83 @@ _VOICE_GRACE_UNTIL: dict[ServerConnection, float] = {}
 
 def _is_voice_room(room: str) -> bool:
     return str(room or "").startswith("voice-")
+
+
+def _canonical(obj) -> bytes:
+    return json.dumps(obj, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+
+def _chat_state_path() -> Path | None:
+    """chatroom relay 状态文件(用于校验语音房间的群成员身份)。chmod 0600 root 可读。"""
+    raw = os.environ.get("CHATROOM_STATE")
+    if raw is None:
+        return Path.home() / ".local" / "share" / "aureon" / "chatroom_state.json"
+    raw = raw.strip()
+    if not raw or raw.lower() in ("off", "0", "none", "false"):
+        return None
+    return Path(raw).expanduser()
+
+
+def _voice_member_ok(voice_room: str, user_id: str, peer: str,
+                     pubkey: str, sig: str, ts_raw) -> tuple[bool, str]:
+    """语音频道成员鉴权(2026-12-19):必须是 chatroom state 中该群成员(claims/members)且不在 banned;
+    并附 Ed25519 身份签名 canon({type:"voice-join",room,user_id,peer,ts}) + 指纹==user_id + peer 绑定。
+    失败即拒绝(匿名/外部/被踢者不能进入 voice-* 房间、不能收他人音视频流)。"""
+    suffix = str(voice_room or "")[len("voice-"):].lower()
+    uid = str(user_id or "")[:64]
+    pz = str(peer or "")[:64]
+    if not suffix or not uid:
+        return False, "语音频道仅限本群成员（缺少群内身份凭证）。"
+    if Ed25519PublicKey is None:
+        return False, "服务端缺少 Ed25519 校验依赖，语音频道已拒绝（安全默认）。"
+    try:
+        ts = int(ts_raw)
+    except Exception:  # noqa: BLE001
+        return False, "语音凭证缺少时间戳。"
+    if abs(time.time() - ts) > int(os.environ.get("VOICE_SIG_SKEW_SEC", "180")):
+        return False, "语音凭证已过期，请重试。"
+    raw_uid = re.sub(r"[^A-Za-z0-9_-]", "", uid)
+    raw_uid = re.sub(r"^[^A-Za-z0-9]+", "", raw_uid)[:20]
+    if pz != ("u-" + raw_uid):
+        return False, "语音身份与 peer 不匹配。"
+    sp = _chat_state_path()
+    if sp is None:
+        return False, "未配置群状态文件，语音频道不可用。"
+    try:
+        data = json.loads(sp.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return False, "读取群成员名单失败，语音频道不可用。"
+    rd = None
+    if isinstance(data, dict):
+        for k, v in data.items():
+            if str(k).lower() == suffix:
+                rd = v
+                break
+    if not isinstance(rd, dict):
+        return False, "该群不存在或已释放，语音频道不可用。"
+    banned = rd.get("banned") or {}
+    if isinstance(banned, dict) and uid in banned:
+        return False, "你已被移出该群，无法加入语音频道。"
+    claims = rd.get("claims") or {}
+    mems = rd.get("members") or []
+    in_claims = isinstance(claims, dict) and uid in claims
+    in_members = any(isinstance(m, dict) and str(m.get("user_id", "")) == uid for m in mems)
+    if not (in_claims or in_members):
+        return False, "语音频道仅限本群成员。"
+    try:
+        pub_raw = base64.b64decode(str(pubkey or ""))
+        if len(pub_raw) != 32:
+            return False, "语音身份公钥无效。"
+        fp = base64.urlsafe_b64encode(hashlib.sha256(pub_raw).digest()).decode().rstrip("=")[:16]
+        if fp != uid:
+            return False, "语音身份指纹不匹配。"
+        payload = _canonical({"type": "voice-join", "room": voice_room,
+                              "user_id": uid, "peer": pz, "ts": ts})
+        Ed25519PublicKey.from_public_bytes(pub_raw).verify(
+            base64.b64decode(str(sig or "")), payload)
+    except Exception:  # noqa: BLE001
+        return False, "语音身份签名无效。"
+    return True, ""
 
 
 def _meta_parts(meta: tuple) -> tuple[str, str, str]:
@@ -505,6 +590,20 @@ async def _handle(ws: ServerConnection) -> None:
                 if not new_room or not peer:
                     await ws.send(json.dumps({"type": "error", "error": "room+peer required"}))
                     continue
+                # 语音频道成员鉴权(2026-12-19)：仅该群成员(claims/members 且未封禁) + 身份签名绑定
+                if _is_voice_room(new_room):
+                    okv, whyv = _voice_member_ok(
+                        new_room, str(msg.get("user_id", "") or ""), peer,
+                        str(msg.get("pubkey", "") or ""), str(msg.get("sig", "") or ""),
+                        msg.get("ts"),
+                    )
+                    if not okv:
+                        await ws.send(json.dumps({
+                            "type": "error", "error": "voice-member-required",
+                            "diagnosable": whyv,
+                        }, ensure_ascii=False))
+                        await ws.close(code=4003)
+                        return
                 # 群语音频道:套餐门禁(私信 inbox/call 不扣费)
                 plan_snap = None
                 if _is_voice_room(new_room):
@@ -586,10 +685,16 @@ async def _handle(ws: ServerConnection) -> None:
                 # 晚进者同步当前视频槽持有人
                 await _sync_video_slot_to(ws, new_room)
             elif mtype == "signal":
+                # 必须先 join(未 join 的连接 peer 为空,不能注入信令)
+                if not room or not peer:
+                    continue
                 # 路由到 payload 指定的 room(信令可以跨群发:主叫发到对方收件群,
                 # 不必自己也在那个群)。用 msg.room,不是连接当前 room。
                 target_room = str(msg.get("room", ""))[:128] or room
                 if not target_room:
+                    continue
+                # 语音房只允许同房成员互发(防跨房向 voice-* 注入 offer/视频槽控制)
+                if _is_voice_room(target_room) and target_room != room:
                     continue
                 # 安全加固(2026-12-19)：per-IP 信令限流；data 必须是 JSON 对象。
                 if not ratelimit.allow_signal(ws):
