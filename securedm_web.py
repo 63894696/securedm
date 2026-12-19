@@ -13208,6 +13208,7 @@ setInterval(()=>{
 async function bootGate(){
   const r=await api('/dm/api/db_lock_status',{method:'POST',body:'{}'});
   const o=(r.ok&&r.output)||{};
+  window._dbGateState=o;
   if(o.needs_unlock){
     document.getElementById('gateTotp').style.display=o.totp_enabled?'block':'none';
     document.getElementById('lockGate').style.display='flex';
@@ -13250,12 +13251,30 @@ async function frSetPassword(){
 }
 function frSkip(){
   if(!confirm('跳过设口令 = 聊天记录以明文存盘(任何能读到本机文件的人都能看)。\n\n确定跳过?'))return;
+  window._dbGateState={has_password:false};
   document.getElementById('firstRunGate').style.display='none';enterApp();
+}
+function _maybePlainDbBanner(){
+  // A6: 聊天记录库未加密(明文 SQLite)时常驻可见提示（可点“知道了”临时关闭当次显示）
+  const o=window._dbGateState||{};
+  if(o.has_password===true) return;
+  if(document.getElementById('plainDbBanner')) return;
+  const b=document.createElement('div');
+  b.id='plainDbBanner';
+  b.style.cssText='position:fixed;left:0;right:0;bottom:0;z-index:1800;background:#fff7ed;border-top:1px solid #fed7aa;color:#9a3412;font-size:12px;padding:6px 12px;text-align:center;line-height:1.5';
+  b.textContent='⚠ 本机聊天记录库未加密（明文 SQLite 存盘）。能读本机文件/浏览器数据的程序可看私信、群聊房间钥与令牌；建议到「设置→数据库」设口令并开启整盘加密。';
+  const x=document.createElement('button');
+  x.textContent='知道了';
+  x.style.cssText='margin-left:10px;font-size:11px;padding:2px 8px;border:1px solid #fdba74;background:#fff;color:#9a3412;border-radius:6px;cursor:pointer';
+  x.onclick=()=>{ try{b.remove();}catch(e){} };
+  b.appendChild(x);
+  document.body.appendChild(b);
 }
 let _appEntered=false;
 function enterApp(){
   if(_appEntered)return;_appEntered=true;
   try{ initSessionSingleton(); }catch(e){}
+  try{ _maybePlainDbBanner(); }catch(e){}
   try{loadNotifySettings();}catch(e){}
   try{ translateTree(document.body); _i18nWatch(); }catch(e){}
   // 先起群身份(soft id 不依赖 subtle),再连信令,避免 peer 退化成共用档案名

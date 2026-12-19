@@ -143,6 +143,10 @@ Web 端（`securedm_web.py` 内嵌 GroupE2E）、Python 客户端（`chatroom_cl
 - **自建 STUN/TURN**：默认 ICE 改用与信令同主机的 `stun:<ws_host>:3478`（不再默认 `stun.l.google.com`，避免
   通话时向第三方泄露 IP）；可用 `SECUREDM_ICE_SERVERS` 或 `securedm_network.json` 的 `ice_servers` 配自建
   TURN（如 coturn）。本机 VPS 已部署 coturn（3478 + 49200-49220/udp，凭据在 `/root/.local/share/aureon/turn_credentials.json` 0600）。
+- **本机落盘（设备被控时可见，属本地信任边界）**：SimpleX 聊天库默认明文 SQLite，首启可选「设口令」迁移为
+  SQLCipher（未设/跳过时页面底部常驻警告条）；`localStorage` 存群房间钥账本/`e2e_x25519` 私钥/join 凭据/
+  邀请码/`dm_token`/身份 JWK（明文，浏览器 profile 或桌面壳数据目录可读）；接收文件落下载目录明文。请开启
+  系统整盘加密并设置聊天库口令；不要与他人共用系统账户或浏览器 profile。
 - **中继元数据**：结构上中继仍必须知道房间号、在线成员/`user_id`（鉴权、防顶号、群主/管理）、消息序号与到达时间、
   密文大小；已最小化：`invite`/`join_secret` 只存 SHA-256（邀请码明文只发给群主一次、不写 state）、
   不再传输/存储 `mentions`、正文为 E2E 密文。要彻底去掉成员表/seq/时间需放弃定序/同步/管理，未采用。

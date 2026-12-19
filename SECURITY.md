@@ -31,6 +31,9 @@
   通话房 `call-<随机>` 不可预猜预加入；默认 ICE 为与信令同主的自建 STUN（无第三方 STUN 泄露 IP），
   TURN 通过 `SECUREDM_ICE_SERVERS`/`securedm_network.json` 的 `ice_servers` 配置。
 - **桌面壳**：Tauri 壳以 WebView 加载本机服务，不引入远程内容。
+- **本机落盘边界**：SimpleX 库默认明文 SQLite（设口令后 SQLCipher；未加密时 UI 底部常驻警告条）；
+  localStorage 保存群房间钥账本、X25519 私钥、join 凭据、邀请码、`dm_token` 与身份 JWK（明文）；
+  下载文件明文。设备或浏览器 profile 被他人读取不在网络威胁模型内——请启用整盘加密与聊天库口令。
 
 ## 已知设计取舍
 
