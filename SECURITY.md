@@ -25,6 +25,8 @@
 - **语音频道**：`voice-*` join 需群成员身份签名（chatroom state 的 claims/members 且不在 banned，
   指纹==user_id，peer 绑定，时间窗）；跨房 signal 不能注入 voice 房，未 join 连接不能发 signal；
   客户端仅接受已认证公告 peer 的信令后才对其实例 addTrack。公网部署应为 ws-signal 配置 `SECUREDM_TOKEN_FILE`。
+- **群名/开放面**：新建群按钮自动加随机后缀防抢注；粘贴链接/输入已有群名照旧。公开部署 `chatroom-relay` 与
+  `ws-signal` 都应配置 `SECUREDM_TOKEN_FILE`（两者都未配置时 `/chat`、`/ws` 匿名可连）。
 - **计费/充值门户**：数据文件 `0600`（目录 `0700`）；审计/备注只存兑换码哈希 `code_tag`；订单号 64-bit 随机；
   `GET /api/order` 限速 90/60s/IP；`/api/health` 最小化；nginx 覆盖 XFF、门户优先信 `X-Real-IP`。
 - **1:1 通话**：每次通话随机 `call` 会话 id（offer/answer/ice/end/busy/… 均绑定并校验，伪造/跨会话丢弃）；

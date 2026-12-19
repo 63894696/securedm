@@ -16,3 +16,10 @@ def test_unencrypted_db_banner_wired():
     assert "window._dbGateState={has_password:false};" in s
     assert "try{ _maybePlainDbBanner(); }catch(e){}" in s
     assert "本机聊天记录库未加密" in s
+
+
+def test_new_group_random_suffix_button():
+    s = _src()
+    assert "function createNewGroupFromModal()" in s
+    assert 'onclick="createNewGroupFromModal()"' in s
+    assert "GROUP_LIMITS.room-7)+'-'+sfx" in s

@@ -165,6 +165,11 @@ Web 端（`securedm_web.py` 内嵌 GroupE2E）、Python 客户端（`chatroom_cl
   订单号 `VO`+16 hex（64-bit 熵，原 8 hex 可枚举）；`GET /voice-pay/api/order` 每 IP 90 次/60 秒限速；
   `/api/health` 仅 `{ok:true}`；nginx 用 `$remote_addr` 覆盖 `X-Forwarded-For`、门户优先读 `X-Real-IP`
   （防伪造 XFF 绕过限速）；管理员口令仅在 `/etc/default/voice-code-portal`（0600）。
+- **群名防抢注**：群弹窗新增「新建群（随机名）」按钮：新建群自动给群名加 6 hex 随机后缀（如 `team-3f9a1c`），
+  防常见群名被抢先占用/猜测；之后用「复制邀请链接」（含实际群名+入门密码）拉人。粘贴邀请链接或输入已有
+  开放群名仍按原名进入。注意：开放群（清空密码）或空群释放后同名重建仍按设计可被任何人加入/成为群主。
+- **公开部署必须配令牌**：公网部署请给 `chatroom-relay` 与 `ws-signal` 都设 `SECUREDM_TOKEN_FILE`（同 `l4_token`），
+  否则 `/chat`、`/ws` 匿名可连（群聊仍受邀请码门禁、语音受成员签名校验，但不该把入口裸奔）；客户端已自动带令牌。
 - **全员离开即释放**：显式离开/离线超时后群无人，超过 `CHATROOM_EMPTY_PURGE_SEC`（默认 30 秒）整个房间被释放
   （内存与 state 中移除：历史、邀请码、join 凭据、封禁名单全部清空）；同名群再被 join 时按全新群重建
   （首入者成为群主并拿新 invite）。被踢者因此在群释放后可重建/进入同名新群并成为群主（设计如此）。

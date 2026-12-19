@@ -7110,6 +7110,7 @@ _PAGE = r"""<!DOCTYPE html>
   </div>
   <div id="groupMsg" style="font-size:12px;color:var(--dim);margin-top:6px;min-height:16px"></div>
   <button onclick="joinGroupFromModal()">进入群聊</button>
+  <button onclick="createNewGroupFromModal()" style="background:var(--teal)">新建群（随机名）</button>
   <button onclick="closeGroupModal()" style="background:var(--soft);color:var(--soft-ink)">取消</button>
 </div></div>
 <div id="groupMembersDrawer" style="display:none;position:fixed;inset:0;background:rgba(15,26,36,.35);z-index:20" onclick="if(event.target===this)toggleGroupMembers(false)">
@@ -8432,6 +8433,23 @@ function openGroupModal(){
 function closeGroupModal(){const m=document.getElementById('groupModal');if(m)m.style.display='none';}
 const GROUP_LIMITS={room:32, name:24, invite:64};
 function _clipStr(s, n){ s=String(s||''); return s.length>n?s.slice(0,n):s; }
+function createNewGroupFromModal(){
+  // A5: 新建群自动加 6 hex 随机后缀(防常见群名被抢注/被猜);之后用「复制邀请链接」拉人。
+  // 粘贴邀请链接进入 / 输入已有开放群名仍走 joinGroupFromModal(不加后缀)。
+  try{
+    const el=document.getElementById('groupRoom');
+    let base=_clipStr(((el&&el.value)||'').trim(), GROUP_LIMITS.room) || 'group';
+    let sfx='';
+    try{
+      const b=crypto.getRandomValues(new Uint8Array(3));
+      sfx=Array.from(b).map(x=>x.toString(16).padStart(2,'0')).join('');
+    }catch(e){ sfx=Math.random().toString(16).slice(2,8); }
+    if(el) el.value=_clipStr(base, GROUP_LIMITS.room-7)+'-'+sfx;
+    const inv=document.getElementById('groupInvite'); if(inv) inv.value='';
+    const p=document.getElementById('groupLinkPaste'); if(p) p.value='';
+    joinGroupFromModal();
+  }catch(e){ alert('新建群失败:'+e); }
+}
 async function joinGroupFromModal(){
   parseGroupInvitePaste();
   const room=_clipStr((document.getElementById('groupRoom').value||'').trim(), GROUP_LIMITS.room);
