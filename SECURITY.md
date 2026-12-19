@@ -25,6 +25,9 @@
 - **语音频道**：`voice-*` join 需群成员身份签名（chatroom state 的 claims/members 且不在 banned，
   指纹==user_id，peer 绑定，时间窗）；跨房 signal 不能注入 voice 房，未 join 连接不能发 signal；
   客户端仅接受已认证公告 peer 的信令后才对其实例 addTrack。公网部署应为 ws-signal 配置 `SECUREDM_TOKEN_FILE`。
+- **1:1 通话**：每次通话随机 `call` 会话 id（offer/answer/ice/end/busy/… 均绑定并校验，伪造/跨会话丢弃）；
+  通话房 `call-<随机>` 不可预猜预加入；默认 ICE 为与信令同主的自建 STUN（无第三方 STUN 泄露 IP），
+  TURN 通过 `SECUREDM_ICE_SERVERS`/`securedm_network.json` 的 `ice_servers` 配置。
 - **桌面壳**：Tauri 壳以 WebView 加载本机服务，不引入远程内容。
 
 ## 已知设计取舍

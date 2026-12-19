@@ -198,7 +198,7 @@ def test_ice_servers_configurable():
         i = page.index("const ICE_SERVERS=")
         return page[i:page.index(";", i)]
 
-    assert "stun:stun.l.google.com:19302" in ice_line(render(cfg=None))
+    assert "stun:signal.dreamproject.qzz.io:3478" in ice_line(render(cfg=None))
     turn_cfg = {"ice_servers": [
         {"urls": "stun:stun.l.google.com:19302"},
         {"urls": "turn:turn.example.com:3478", "username": "demo", "credential": "secret"},

@@ -11435,7 +11435,7 @@ setInterval(()=>{
 // ═══ WebSocket 信令(方案 A):实时推送,不轮询聊天记录 ═══
 // 两端浏览器各连 VPS 上的 WS 信令服务器(wss://signal.dreamproject.qzz.io/ws,LE 证书),
 // SDP/ICE 经服务器**实时转发**给对端。群 = 双方身份排序拼接(两端算出同一 room)。
-let wsSig=null, wsReady=false, myPeerId=null, currentRoom=null, _wsManualClose=false;
+let wsSig=null, wsReady=false, myPeerId=null, currentRoom=null, _wsManualClose=false, _callId='', _callPeer='';
 
 // 信令优先用服务端注入;完整 wss:// 原样使用。未注入且本机页则回环,避免误连公网挂尸。
 const WS_SIGNAL_URL = (function(){
@@ -11478,7 +11478,7 @@ function ensureWs(onready){
       const d=msg.data;
       const gvType=d && (d.gv || (d.type&&String(d.type).indexOf('video-')===0));
       if(gvType) handleGroupVoiceSignal(msg.from, d);
-      else handleSignal(d);
+      else handleSignal(Object.assign({}, d, {_srvFrom: msg.from||''}));
     }else if(msg.type==='joined'){
       if(gvState.active && msg.room===gvState.room){
         if(msg.plan) _gvApplyPlan(msg.plan);
@@ -11595,12 +11595,26 @@ async function wsJoin(room, peer, isCallRoom){
   }
 }
 
+function _newCallId(){
+  try{
+    const b=crypto.getRandomValues(new Uint8Array(16));
+    return btoa(String.fromCharCode(...b)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+  }catch(e){ return 'c'+Date.now().toString(36)+Math.random().toString(36).slice(2); }
+}
+function _callMeName(){ return window._activeUser || 'me'; }
 function sendSig(sig, room){
   // 经 WS 实时发送(替代旧的 simplex_send_message 轮询通道)。
   // 默认发当前通话群;offer 由主叫发到对方的收件群。
   const r = room || currentRoom;
   if(wsSig && wsReady && r){
-    wsSig.send(JSON.stringify({type:'signal', room: r, data: sig}));
+    let out = sig;
+    if(sig && !sig.gv){   // 1:1 通话信令自动附带随机会话 id + 本端名(防跨会话抢答/伪造)
+      const patch = {};
+      if(!out.from) patch.from = _callMeName();
+      if(!out.call && _callId) patch.call = _callId;
+      if(Object.keys(patch).length) out = Object.assign({}, out, patch);
+    }
+    wsSig.send(JSON.stringify({type:'signal', room: r, data: out}));
   }
 }
 
@@ -12561,20 +12575,22 @@ async function startCall(video){
     // 信令群身份源 = 对方跨端稳定的 profile 显示名(被叫监听群 = 它自己的 profile 名,
     // 两端自动同源)。本地备注名(display_name)仅用于 UI 显示,不作群路由。
     const peerName = cur.peer_profile_name || cur.display_name;
+    _callId = _newCallId();
+    _callPeer = peerName || '';
     await new Promise(res=>ensureWs(res));
-    currentRoom = _callRoom(me, peerName);      // 通话群(两端同名)
+    currentRoom = 'call-' + _callId;           // 本轮通话随机房间(不可猜/不可预加入)
     wsJoin(currentRoom, myPeerId, true);       // 加入通话群(收发 answer/ice/end)
     const offer=await pc.createOffer();
     await pc.setLocalDescription(offer);
     // 等 ICE gathering 基本完成后一次性发 offer(含 candidates)
     await waitIce();
-    // offer 发到**对方的收件群**(对方在那里监听来电)
-    sendSig({type:'offer', sdp:pc.localDescription.sdp, video, from: me}, _inboxRoom(peerName));
+    // offer 发到**对方的收件群**(对方在那里监听来电)；随带 call/room 供被叫绑定本轮会话
+    sendSig({type:'offer', sdp:pc.localDescription.sdp, video, from: me, call:_callId, room:currentRoom}, _inboxRoom(peerName));
     setCallStatus('等待对方接听…');
   }catch(e){
     const en=(typeof LANG!=='undefined' && LANG==='en');
     setCallStatus(en?('Call failed: '+e):('呼叫失败:'+e));
-    callState='idle'; _rejoinCallInbox();
+    callState='idle'; _callId=''; _callPeer=''; _rejoinCallInbox();
   }
 }
 
@@ -12739,17 +12755,24 @@ async function handleSignal(sig){
   if(!sig||!sig.type)return;
   try{
     if(sig.type==='offer'){
-      // 防御:SDP 必须以 v= 开头(过滤历史里的测试/伪造 offer)
+      // 防御:SDP 必须以 v= 开头(过滤历史里的测试/伪造 offer)；必须带随机会话 id(防伪造/抢答/MITM)
       if(!sig.sdp||!String(sig.sdp).startsWith('v='))return;
+      if(!sig.call||typeof sig.call!=='string'||sig.call.length<16)return;
       // 被叫:只有"真的在通话中"(pc 存在且未关闭/未 failed)才回 busy。
       const inRealCall = pc && !['closed','failed','disconnected'].includes(pc.connectionState) && pc.connectionState!=='new';
-      if(callState!=='idle' && inRealCall){await sendSig({type:'busy'});return;}
+      if(callState!=='idle' && inRealCall){await sendSig({type:'busy',call:sig.call,from:_callMeName()});return;}
       if(callState!=='idle'){endCall(true);}
       // 不自动接听 —— 弹出来电提示,由用户选择"接听/拒绝"(对齐主流 IM 习惯)
+      _callId=sig.call;
+      _callPeer=sig.from||'';
       showIncomingCall(sig);
       return;
-    }else if(sig.type==='answer'){
-      // 主叫收 answer:必须有活跃 pc + 合法 SDP 才处理
+    }
+    // 以下信令必须绑定当前通话的随机会话 id（旧/伪造/跨会话消息丢弃）
+    if(!_callId || sig.call!==_callId) return;
+    if(sig.type==='answer'){
+      // 主叫收 answer:必须有活跃 pc + 合法 SDP + 对端名匹配才处理
+      if(sig.from && _callPeer && sig.from!==_callPeer) return;
       if(pc&&callState==='calling'&&sig.sdp&&String(sig.sdp).startsWith('v=')){await pc.setRemoteDescription({type:'answer',sdp:sig.sdp});}
     }else if(sig.type==='reoffer'){
       // 通话中收到对方的重协商 offer(对方加了屏幕轨等)。与来电 offer 完全分离,不弹来电框。
@@ -12821,7 +12844,9 @@ async function acceptCall(sig){
   try{
     const me = window._activeUser||'me';
     const callerName = sig.from || (cur?cur.display_name:'');
-    currentRoom = _callRoom(me, callerName);
+    _callId = sig.call || _callId;
+    _callPeer = callerName || '';
+    currentRoom = (sig.room && String(sig.room).startsWith('call-')) ? sig.room : _callRoom(me, callerName);
     wsJoin(currentRoom, myPeerId, true);
     if(!cur && callerName){ cur = {contact_id: 0, display_name: callerName}; }
     // 关键修复 NotReadableError:先尝试 getUserMedia;若视频源不可用,降级为仅音频,不让整个接听失败
@@ -12835,7 +12860,7 @@ async function acceptCall(sig){
     await waitIce();
     sendSig({type:'answer', sdp:pc.localDescription.sdp});
     setCallStatus('已接听,建立连接中…');
-  }catch(e){setCallStatus('接听失败:'+e);callState='idle'; _rejoinCallInbox();}
+  }catch(e){setCallStatus('接听失败:'+e);callState='idle'; _callId=''; _callPeer=''; _rejoinCallInbox();}
 }
 
 function rejectCall(timeout){
@@ -12847,9 +12872,10 @@ function rejectCall(timeout){
   try{
     const me=window._activeUser||'me';
     const caller=(offer&&offer.from)||'';
-    const room=caller?_callRoom(me, caller):(currentRoom||null);
-    if(room) sendSig({type: timeout?'noanswer':'reject'}, room);
+    const room=(offer&&offer.room)||(caller?_callRoom(me, caller):(currentRoom||null));
+    if(room) sendSig({type: timeout?'noanswer':'reject', from:_callMeName(), call:(offer&&offer.call)||_callId}, room);
   }catch(e){}
+  _callId=''; _callPeer='';
   setCallStatus(timeout?'未接听':'已拒绝来电');
   _rejoinCallInbox();
 }
@@ -12985,7 +13011,7 @@ async function endCall(remote){
   if(localStream){localStream.getTracks().forEach(t=>t.stop());localStream=null;}
   document.getElementById('localVideo').srcObject=null;
   document.getElementById('remoteVideo').srcObject=null;
-  callState='idle';
+  callState='idle'; _callId=''; _callPeer='';
   _rejoinCallInbox();
   setTimeout(()=>showCallPanel(false),1500);
 }
@@ -13494,7 +13520,16 @@ def _render_page(app_base: str = "") -> str:
     except Exception:  # noqa: BLE001
         ice_servers = []
     if not isinstance(ice_servers, list) or not ice_servers:
-        ice_servers = [{"urls": "stun:stun.l.google.com:19302"}]
+        # 默认自建 STUN（与信令同主机的 :3478），不再默认用第三方 Google STUN（会泄露通话方 IP）
+        _ice_host = ""
+        try:
+            _ice_host = str(ws_host or "").split("://", 1)[-1].split("/", 1)[0].split(":", 1)[0].strip()
+        except Exception:  # noqa: BLE001
+            _ice_host = ""
+        if _ice_host and _ice_host not in ("127.0.0.1", "localhost", "::1"):
+            ice_servers = [{"urls": f"stun:{_ice_host}:3478"}]
+        else:
+            ice_servers = []
     page = page.replace("__ICE_SERVERS_VALUE__", json.dumps(ice_servers, ensure_ascii=False), 1)
     page = page.replace("__ALLOW_FILES_VALUE__", "true" if SECUREDM_ALLOW_FILES else "false")
     try:

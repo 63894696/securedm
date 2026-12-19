@@ -136,6 +136,13 @@ Web 端（`securedm_web.py` 内嵌 GroupE2E）、Python 客户端（`chatroom_cl
   跨房 `signal` 不能投进 `voice-*`（语音房须同房成员互发），未 join 的连接不能发 `signal`；客户端只处理
   `allowedPeers`（服务端已认证公告的 peer）的信令后才 addTrack/offer。公网部署请给 ws-signal 配
   `SECUREDM_TOKEN_FILE`（否则匿名可连 `/ws`，仅剩语音成员校验挡 voice 房）。
+- **1:1 通话信令**：每次通话随机 `call` 会话 id + 随机通话房 `call-<随机>`（不再用可猜的 `call-a__b`）；
+  所有 1:1 信令自动带 `from`+`call`，接收端校验 `call===当前通话`（offer 必须带 id、answer 另校验 `from`），
+  伪造/跨会话 offer/answer/ICE/end 一律丢弃。来电仍需在 `inbox-<profile 名>` 房接收；公网部署给 `/ws` 配令牌
+  （否则 `inbox-*` 可被猜名加入，仍需信令令牌挡入场）。
+- **自建 STUN/TURN**：默认 ICE 改用与信令同主机的 `stun:<ws_host>:3478`（不再默认 `stun.l.google.com`，避免
+  通话时向第三方泄露 IP）；可用 `SECUREDM_ICE_SERVERS` 或 `securedm_network.json` 的 `ice_servers` 配自建
+  TURN（如 coturn）。本机 VPS 已部署 coturn（3478 + 49200-49220/udp，凭据在 `/root/.local/share/aureon/turn_credentials.json` 0600）。
 - **中继元数据**：结构上中继仍必须知道房间号、在线成员/`user_id`（鉴权、防顶号、群主/管理）、消息序号与到达时间、
   密文大小；已最小化：`invite`/`join_secret` 只存 SHA-256（邀请码明文只发给群主一次、不写 state）、
   不再传输/存储 `mentions`、正文为 E2E 密文。要彻底去掉成员表/seq/时间需放弃定序/同步/管理，未采用。

@@ -8,6 +8,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import sys
 import tempfile
 import time
@@ -56,8 +57,15 @@ def _canon(o) -> bytes:
     return json.dumps(o, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
 
 
+def _peer_for(uid):
+    # 与客户端 _gvStablePeerId 一致: 去非法字符、去前导非字母数字、截 20
+    raw = re.sub(r"[^A-Za-z0-9_-]", "", uid)
+    raw = re.sub(r"^[^A-Za-z0-9]+", "", raw)[:20]
+    return "u-" + raw
+
+
 def _voice_join(room, uid, pub_raw, priv, *, peer=None, ts=None, sig_override=None):
-    peer = peer if peer is not None else ("u-" + uid)
+    peer = peer if peer is not None else _peer_for(uid)
     ts = int(time.time()) if ts is None else ts
     payload = _canon({"type": "voice-join", "room": room, "user_id": uid, "peer": peer, "ts": ts})
     sig = sig_override if sig_override is not None else base64.b64encode(priv.sign(payload)).decode()
