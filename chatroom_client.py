@@ -193,6 +193,11 @@ class ChatClient:
             join["e2e_pub"] = base64.b64encode(self.e2e.public).decode()
             join["e2e_x25519"] = base64.b64encode(self.e2e.x25519_public_bytes).decode()
             join["suites"] = [1, 2]
+            # e2e-key 身份绑定(2026-12-19):Ed25519 身份私钥签 canon({type:'e2e-key',...})
+            join["e2e_x25519_sig"] = self.id.sign(_canonical({
+                "type": "e2e-key", "room": self.room,
+                "user_id": self.id.user_id, "x25519": join["e2e_x25519"],
+            }))
         self._send(join)
         return True
 
@@ -242,25 +247,41 @@ class ChatClient:
         return len(bodies)
 
     def _collect_e2e_pub(self, uid: str, e2e_pub: str = "",
-                         e2e_x25519: str = "") -> None:
+                         e2e_x25519: str = "", pubkey: str = "",
+                         e2e_x25519_sig: str = "") -> None:
         """从 joined/member-joined 透传字段收集成员分发公钥(套件协商/逐人分发用)。
         e2e_pub = suite=1 conduit pub(b64);e2e_x25519 = suite=2 X25519 raw32(b64)。
-        兼容旧 JSON 打包格式(b64(json({"r"/"rust","x"/"x25519"})))与裸 conduit pub。"""
+        安全(2026-12-19): e2e_x25519 必须由 pubkey(指纹==uid) 对
+        canon({type:'e2e-key',room,user_id,x25519}) 的 Ed25519 签名绑定；未绑定/验证
+        失败的公钥一律丢弃(不参与分发),防止恶意中继替换公钥后解包房间钥。"""
         if not uid or (not e2e_pub and not e2e_x25519):
             return
         ent = {"rust": None, "x25519": None}
-        if e2e_pub:
+        x25519_ok = False
+        if e2e_x25519 and pubkey and e2e_x25519_sig:
             try:
-                parsed = decode_e2e_pub(e2e_pub)
-                ent["rust"] = parsed.get("rust")
-                ent["x25519"] = parsed.get("x25519")
+                real_uid = base64.urlsafe_b64encode(hashlib.sha256(
+                    base64.b64decode(pubkey)).digest()).decode().rstrip("=")[:16]
+                if real_uid == uid and verify(pubkey, _canonical({
+                        "type": "e2e-key", "room": self.room,
+                        "user_id": uid, "x25519": e2e_x25519,
+                }), e2e_x25519_sig):
+                    x25519_ok = True
             except Exception:  # noqa: BLE001
-                pass
-        if e2e_x25519:
+                x25519_ok = False
+        if x25519_ok:
             try:
                 ent["x25519"] = base64.b64decode(e2e_x25519)
             except Exception:  # noqa: BLE001
-                pass
+                ent["x25519"] = None
+            if e2e_pub:
+                try:
+                    parsed = decode_e2e_pub(e2e_pub)
+                    ent["rust"] = parsed.get("rust")
+                    if ent["x25519"] is None:
+                        ent["x25519"] = parsed.get("x25519")
+                except Exception:  # noqa: BLE001
+                    pass
         if ent["rust"] is None and ent["x25519"] is None:
             return
         # 与已有记录合并(后到的字段不覆盖已收的非空值,除非新值非空)
@@ -285,7 +306,9 @@ class ChatClient:
             for m in msg.get("members", []):
                 self.members[m["user_id"]] = m
                 self._collect_e2e_pub(m["user_id"], m.get("e2e_pub", ""),
-                                      m.get("e2e_x25519", ""))
+                                      m.get("e2e_x25519", ""),
+                                      pubkey=m.get("pubkey", ""),
+                                      e2e_x25519_sig=m.get("e2e_x25519_sig", ""))
             self._emit(msg)
         elif t == "msg":
             self.last_seq = max(self.last_seq, msg.get("seq", 0))
@@ -335,7 +358,9 @@ class ChatClient:
                     self.members[uid] = {"user_id": uid, "display_name": msg.get("display_name", uid),
                                          "is_bot": msg.get("is_bot", False), "online": True}
                     self._collect_e2e_pub(uid, msg.get("e2e_pub", ""),
-                                          msg.get("e2e_x25519", ""))
+                                          msg.get("e2e_x25519", ""),
+                                          pubkey=msg.get("pubkey", ""),
+                                          e2e_x25519_sig=msg.get("e2e_x25519_sig", ""))
                 elif uid in self.members:
                     self.members[uid]["online"] = False
             if t == "member-left" and uid:
@@ -353,7 +378,9 @@ class ChatClient:
                 for m in msg.get("members", []):
                     self.members[m["user_id"]] = m
                     self._collect_e2e_pub(m["user_id"], m.get("e2e_pub", ""),
-                                          m.get("e2e_x25519", ""))
+                                          m.get("e2e_x25519", ""),
+                                          pubkey=m.get("pubkey", ""),
+                                          e2e_x25519_sig=m.get("e2e_x25519_sig", ""))
             self._emit(msg)
 
     def _emit(self, ev: dict) -> None:

@@ -1605,6 +1605,11 @@ def _group_oneshot(
         if need_e2e:
             join["e2e_x25519"] = xpub_b64
             join["suites"] = [2]
+            # e2e-key 身份绑定：用 Ed25519 身份私钥签 canon({type:'e2e-key',...})
+            join["e2e_x25519_sig"] = ident.sign(cc._canonical({  # noqa: SLF001
+                "type": "e2e-key", "room": room,
+                "user_id": ident.user_id, "x25519": xpub_b64,
+            }))
         if invite:
             join["invite"] = invite
         ws.send(json.dumps(join, ensure_ascii=False))
@@ -9252,6 +9257,28 @@ async function _groupVerifyMsg(m, room){
     return false;
   }catch(e){ return false; }
 }
+async function _verifyMemberE2EKey(room, m){
+  // 成员 e2e_x25519 必须由其 Ed25519 身份签名(指纹==user_id)；防中继/中间人替换公钥当 MITM。
+  if(!m||!m.e2e_x25519||!m.e2e_x25519_sig||!m.pubkey) return false;
+  try{
+    const pubRaw=GroupE2E.b64d(m.pubkey);
+    if(pubRaw.length!==32) return false;
+    const dg=await crypto.subtle.digest('SHA-256', pubRaw);
+    const fp=_gb64(dg).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'').slice(0,16);
+    if(fp!==m.user_id) return false;
+    const key=await crypto.subtle.importKey('raw', pubRaw, {name:'Ed25519'}, false, ['verify']);
+    const sig=GroupE2E.b64d(m.e2e_x25519_sig);
+    const data=new TextEncoder().encode(canon({type:'e2e-key',room:room,user_id:m.user_id,x25519:m.e2e_x25519}));
+    return await crypto.subtle.verify({name:'Ed25519'}, key, sig, data);
+  }catch(e){ return false; }
+}
+async function _memberE2EKeyOk(room, m){
+  if(!m||!m.e2e_x25519) return false;
+  if(m._e2eKeyOk===true && m._e2eKeyOkFor===m.e2e_x25519) return true;
+  const ok=await _verifyMemberE2EKey(room, m);
+  m._e2eKeyOk=ok; m._e2eKeyOkFor=m.e2e_x25519;
+  return ok;
+}
 async function _distributeRoomKey(room, epoch, keyBytes, uids){
   if(!gState.ws||gState.ws.readyState!==1||!gState.id) return;
   const pubB64=_gb64(gState.id.pubRaw);
@@ -9260,6 +9287,7 @@ async function _distributeRoomKey(room, epoch, keyBytes, uids){
     const mem=gState.members[uid];
     if(!mem||!mem.e2e_x25519) continue;
     try{
+      if(!(await _memberE2EKeyOk(room, mem))) continue;   // 公钥未通过身份签名绑定 → 不分发(防 MITM 替换)
       const w=await GroupE2E.wrapRoomKey(mem.e2e_x25519, keyBytes);
       const body={kind:'key-dist',suite:2,epoch:Number(epoch)||0,room:room,to_user_id:uid,eph:w.eph,nonce:w.nonce,ct:w.ct};
       const sig=await groupSign({room:room, body:body, user_id:gState.id.user_id});
@@ -9275,7 +9303,12 @@ async function _groupE2EOnJoined(){
   // → 轮换到新 epoch 再发给所有人，绝不把旧 epoch 钥发给没持钥的人(新成员读不到旧历史)。
   const room=gState.room; if(!room||!gState.id||gState.owner!==gState.id.user_id) return;
   let cur=GroupE2E.curKey(room);
-  const others=Object.keys(gState.members).filter(u=>u!==gState.id.user_id && gState.members[u] && gState.members[u].e2e_x25519);
+  const others=[];
+  for(const u of Object.keys(gState.members)){
+    if(u===gState.id.user_id) continue;
+    const mm=gState.members[u];
+    if(mm && mm.e2e_x25519 && (await _memberE2EKeyOk(room, mm))) others.push(u);
+  }
   if(!cur){
     const k=crypto.getRandomValues(new Uint8Array(32));
     GroupE2E.setRoomKey(room,0,k);
@@ -9300,6 +9333,7 @@ async function _maybeSendNewMemberKey(uid, kind){
   //  - 同一成员重连(member-online) → 只补发当前 epoch 钥(不轮换)
   if(!uid||uid===gState.id.user_id) return;
   const m=gState.members[uid]; if(!m||!m.e2e_x25519) return;
+  if(!(await _memberE2EKeyOk(gState.room, m))) return;
   if(gState.owner!==gState.id.user_id) return;
   const cur=GroupE2E.curKey(gState.room); if(!cur) return;
   if(kind==='member-joined'){
@@ -9595,6 +9629,11 @@ function connectGroupWs(){
     const join={type:'join',room:room,user_id:gState.id.user_id,display_name:gState.displayName||window._activeUser||'anon',token:TOKEN};
     if(xpub){ join.e2e_x25519=xpub; join.suites=[2]; }
     try{
+      // e2e-key 身份绑定：pubkey=Ed25519 身份公钥；e2e_x25519 由该身份私钥签名(防中继替换公钥 MITM)
+      if(gState.id && gState.id.pubRaw) join.pubkey=_gb64(gState.id.pubRaw);
+      if(xpub) join.e2e_x25519_sig=await groupSign({type:'e2e-key',room:room,user_id:gState.id.user_id,x25519:xpub});
+    }catch(e){ console.warn('join e2e-key sig failed', e); }
+    try{
       // 重连/刷新后仍用本机记住的最新入门密码(群主改密码不把现有成员锁在外面;服务端对已在群成员也豁免 invite)
       const _invStored=(loadRoomInviteKeys()[room]||'').trim();
       const _inv=_clipStr(gState.pendingInvite||_invStored||gState.inviteKey, GROUP_LIMITS.invite);
@@ -9721,7 +9760,8 @@ function connectGroupWs(){
       let _leftHadE2E=false;
       if(msg.type==='member-joined'||msg.type==='member-online'){
         gState.members[msg.user_id]={user_id:msg.user_id,display_name:msg.display_name,online:true,is_bot:!!msg.is_bot,
-          e2e_x25519:msg.e2e_x25519||'',e2e_pub:msg.e2e_pub||'',suites:msg.suites||[]};
+          e2e_x25519:msg.e2e_x25519||'',e2e_pub:msg.e2e_pub||'',suites:msg.suites||[],
+          pubkey:msg.pubkey||'',e2e_x25519_sig:msg.e2e_x25519_sig||''};
       }else{
         _leftHadE2E=!!(gState.members[msg.user_id]&&gState.members[msg.user_id].e2e_x25519);
         delete gState.members[msg.user_id];gState.muted.delete(msg.user_id);

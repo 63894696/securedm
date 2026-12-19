@@ -234,6 +234,10 @@ class Room:
                 ent["e2e_pub"] = m["e2e_pub"]
             if m.get("e2e_x25519"):
                 ent["e2e_x25519"] = m["e2e_x25519"]
+            if m.get("pubkey"):
+                ent["pubkey"] = m["pubkey"]
+            if m.get("e2e_x25519_sig"):
+                ent["e2e_x25519_sig"] = m["e2e_x25519_sig"]
             if m.get("suites"):
                 ent["suites"] = m["suites"]
             if uid in self.muted:
@@ -389,6 +393,10 @@ def _load_state() -> None:
                     ent["e2e_pub"] = m["e2e_pub"]
                 if m.get("e2e_x25519"):
                     ent["e2e_x25519"] = m["e2e_x25519"]
+                if m.get("pubkey"):
+                    ent["pubkey"] = m["pubkey"]
+                if m.get("e2e_x25519_sig"):
+                    ent["e2e_x25519_sig"] = m["e2e_x25519_sig"]
                 if m.get("suites"):
                     ent["suites"] = m["suites"]
                 r.members[m["user_id"]] = ent
@@ -431,6 +439,11 @@ async def _handle(ws: ServerConnection) -> None:
                 # conduit pub(1250B)挤爆 e2e_pub 的 2048 截断);suites = 支持的套件。
                 e2e_pub = str(msg.get("e2e_pub", "") or "")[:2048]
                 e2e_x25519 = str(msg.get("e2e_x25519", "") or "")[:256]
+                # e2e-key 身份绑定(2026-12-19)：客户端用 Ed25519 身份私钥对
+                # canon({type:"e2e-key",room,user_id,x25519}) 签名；relay 只透传不验，
+                # 由各客户端验签+校验指纹==user_id 后才把 e2e_x25519 用于 wrap 房间钥。
+                pubkey = str(msg.get("pubkey", "") or "")[:256]
+                e2e_x25519_sig = str(msg.get("e2e_x25519_sig", "") or "")[:512]
                 suites_raw = msg.get("suites")
                 suites = ([int(s) for s in suites_raw if isinstance(s, (int, float))][:8]
                           if isinstance(suites_raw, list) else [])
@@ -514,6 +527,10 @@ async def _handle(ws: ServerConnection) -> None:
                     room.members[user_id]["e2e_pub"] = e2e_pub
                 if e2e_x25519:
                     room.members[user_id]["e2e_x25519"] = e2e_x25519
+                if pubkey:
+                    room.members[user_id]["pubkey"] = pubkey
+                if e2e_x25519_sig:
+                    room.members[user_id]["e2e_x25519_sig"] = e2e_x25519_sig
                 if suites:
                     room.members[user_id]["suites"] = suites
                 # 无群主时(新群或上一任离开已释放):当前加入者成为群主
@@ -545,6 +562,10 @@ async def _handle(ws: ServerConnection) -> None:
                     joined_ev["e2e_pub"] = e2e_pub
                 if e2e_x25519:
                     joined_ev["e2e_x25519"] = e2e_x25519
+                if pubkey:
+                    joined_ev["pubkey"] = pubkey
+                if e2e_x25519_sig:
+                    joined_ev["e2e_x25519_sig"] = e2e_x25519_sig
                 if suites:
                     joined_ev["suites"] = suites
                 await _broadcast(room, joined_ev, exclude=ws)

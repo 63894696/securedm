@@ -62,9 +62,16 @@ async function deliverTo(target, post) {
   const all = [A, B, C, D];
   for (const c of all) c.gState.owner = A.id.user_id;
 
-  // 初始成员 A(owner),B；均有 e2e_x25519
-  const xpub = c => { const b = c.api.GroupE2E.x25519Pub(); return b; };
-  const member = c => ({ user_id: c.id.user_id, display_name: c.id.label, online: true, e2e_x25519: xpub(c) });
+  // 初始成员 A(owner),B；e2e_x25519 带身份签名绑定(e2e-key)
+  const xpub = c => c.api.GroupE2E.x25519Pub();
+  const mInfo = new Map();
+  for (const c of all) {
+    const xp = xpub(c);
+    const sig = await c.api.groupSign({ type: 'e2e-key', room: ROOM, user_id: c.id.user_id, x25519: xp });
+    mInfo.set(c.id.user_id, { user_id: c.id.user_id, display_name: c.id.label, online: true,
+      pubkey: Buffer.from(c.id.pubRaw).toString('base64'), e2e_x25519: xp, e2e_x25519_sig: sig });
+  }
+  const member = c => mInfo.get(c.id.user_id);
   for (const c of all) {
     c.gState.members = {};
     for (const m of [A, B]) c.gState.members[m.id.user_id] = member(m);
@@ -144,5 +151,14 @@ async function deliverTo(target, post) {
   console.log('step5 owner-reconnect epoch A/D:', fA.epoch, fD && fD.epoch);
   if (!fD || fD.epoch !== fA.epoch) throw new Error('owner reconnect should rotate & give D new epoch');
   if (D.api.GroupE2E.getRoomKey(ROOM, 0) !== null || D.api.GroupE2E.getRoomKey(ROOM, 1) !== null) throw new Error('D got old epochs!');
-  console.log('ALL ROTATE-ON-JOIN SIM TESTS PASSED');
+  // 6) MITM：把 D 的 e2e_x25519 换成 C 的公钥(保留 D 的 pubkey/sig) → 验证失败，群主不分发
+  const evil = Object.assign({}, member(D), { e2e_x25519: xpub(C) });
+  A.gState.members[D.id.user_id] = evil;
+  A.gState.ws.sends.splice(0);
+  const curKeyNow = A.api.GroupE2E.curKey(ROOM);
+  await A.api._distributeRoomKey(ROOM, curKeyNow.epoch, curKeyNow.key, [D.id.user_id]);
+  const leaked = A.gState.ws.sends.filter(x => x.body && x.body.kind === 'key-dist');
+  console.log('step6 tampered e2e_x25519 key-dist sent:', leaked.length);
+  if (leaked.length !== 0) throw new Error('tampered member e2e_x25519 must be rejected');
+  console.log('ALL ROTATE-ON-JOIN SIM TESTS PASSED (incl e2e-key binding)');
 })().catch(e => { console.error('FAIL', e); process.exit(1); });

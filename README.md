@@ -135,6 +135,10 @@ Web 端（`securedm_web.py` 内嵌 GroupE2E）、Python 客户端（`chatroom_cl
   不再传输/存储 `mentions`、正文为 E2E 密文。要彻底去掉成员表/seq/时间需放弃定序/同步/管理，未采用。
 - **成员身份凭据**：同 `user_id` 重连必须出示首入时 `join_secret` 的 SHA-256（中继只存哈希），
   否则拒绝且不踢旧连接（防顶号/冒用）；消息另行 Ed25519 验签。
+- **群 E2E 公钥身份绑定**：join 公告 `pubkey`(Ed25519) + `e2e_x25519` + `e2e_x25519_sig`
+  （签名 `canon({type:"e2e-key",room,user_id,x25519})`）；客户端先验 `fingerprint(pubkey)==user_id`
+  与签名，通过后才把该 `e2e_x25519` 用于 wrap 房间钥（Web、`chatroom_client.py`、`_group_oneshot` 三端一致）。
+  中继只透传不验；未绑定/验签失败的公钥被忽略（不分发房间钥），防恶意中继替换公钥后解包 `key-dist` / 读 `ctext`。
 - **重连免重贴链接**：已在成员表的成员断线/刷新重连豁免 `invite` 校验（身份由 `join_secret` 凭据校验兜底），
   前端 join 优先用本机记住的入门密码；群主改/设密码只挡新加入者，不再把现有成员锁在群外。
 - **踢出即封禁**：`kick` 同时把该 `user_id` 记入 `banned`（持久化）；被踢者重新 join 直接拒绝

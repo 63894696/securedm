@@ -506,3 +506,45 @@ def test_empty_room_released_clears_settings():
         chat._ROOMS["bootroom"] = chat.Room("bootroom")
         assert chat._boot_cleanup() is True
         assert "bootroom" not in chat._ROOMS
+
+
+def test_relay_relays_e2e_key_binding_fields():
+    """relay 透传/持久化 pubkey + e2e_x25519_sig（joined.members / member-joined / state）。"""
+    import asyncio
+    import json
+    with tempfile.TemporaryDirectory() as td:
+        os.environ["RELAY_TOKEN_FILE"] = str(Path(td) / "nonexistent.json")
+        os.environ["CHATROOM_STATE"] = "off"
+        chat = _load("_chat_e2ek", "chatroom_relay.py")
+        room = "e2ekroom"
+        pk, xp, sg = "A" * 44, "B" * 44, "C" * 88
+        w1 = FakeConn([{"type": "join", "room": room, "user_id": "alice",
+                        "display_name": "Alice", "pubkey": pk, "e2e_x25519": xp,
+                        "e2e_x25519_sig": sg, "suites": [2]}])
+        asyncio.run(chat._handle(w1))
+        j = [json.loads(x) for x in w1.sent if '"joined"' in x][0]
+        me = [m for m in j["members"] if m["user_id"] == "alice"][0]
+        assert me.get("pubkey") == pk and me.get("e2e_x25519") == xp \
+            and me.get("e2e_x25519_sig") == sg
+        inv = j["invite"]
+        # Bob 加入后，Bob 的 joined.members 也带 Alice 的绑定字段；Alice 收到 member-joined 广播带 Bob 的
+        w2 = FakeConn([{"type": "join", "room": room, "user_id": "bob",
+                        "display_name": "Bob", "invite": inv,
+                        "pubkey": "D" * 44, "e2e_x25519": "E" * 44,
+                        "e2e_x25519_sig": "F" * 88}])
+        asyncio.run(chat._handle(w2))
+        jb = [json.loads(x) for x in w2.sent if '"joined"' in x][0]
+        assert any(m["user_id"] == "alice" and m.get("e2e_x25519_sig") == sg
+                   for m in jb["members"])
+        # state 写盘 + 重载保留
+        r = chat._get_room(room)
+        tj = r.to_json()
+        al = [m for m in tj["members"] if m["user_id"] == "alice"][0]
+        assert al.get("pubkey") == pk and al.get("e2e_x25519_sig") == sg
+        chat._STATE_FILE = Path(td) / "state.json"
+        chat._STATE_FILE.write_text(json.dumps({room: tj}), encoding="utf-8")
+        chat._ROOMS.clear()
+        chat._load_state()
+        al2 = chat._get_room(room).members["alice"]
+        assert al2.get("pubkey") == pk and al2.get("e2e_x25519") == xp \
+            and al2.get("e2e_x25519_sig") == sg
