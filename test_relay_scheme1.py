@@ -303,3 +303,142 @@ def test_relay_drops_mentions_metadata():
         assert "mentions" not in msgs[0], msgs[0]
         h = chat._get_room(room).history
         assert h and "mentions" not in h[0], h[0]
+
+
+def test_chat_member_reconnect_exempt_from_invite():
+    """已在成员表的成员重连豁免 invite 校验(改密码不锁现有成员)；新成员仍必须带对 invite。"""
+    import asyncio
+    import json
+    with tempfile.TemporaryDirectory() as td:
+        os.environ["RELAY_TOKEN_FILE"] = str(Path(td) / "nonexistent.json")
+        os.environ["CHATROOM_STATE"] = "off"
+        chat = _load("_chat_reconn", "chatroom_relay.py")
+        room = "reconnroom"
+        # alice 首入成为群主，拿到 invite
+        w1 = FakeConn([{"type": "join", "room": room, "user_id": "alice",
+                        "display_name": "Alice", "join_secret": "sec-a"}])
+        asyncio.run(chat._handle(w1))
+        j1 = [json.loads(x) for x in w1.sent if '"joined"' in x][0]
+        invite = j1["invite"]
+        assert invite
+        # bob 凭 invite + secret 加入
+        w2 = FakeConn([{"type": "join", "room": room, "user_id": "bob",
+                        "display_name": "Bob", "join_secret": "sec-b", "invite": invite}])
+        asyncio.run(chat._handle(w2))
+        assert any('"joined"' in x for x in w2.sent), w2.sent
+        r = chat._get_room(room)
+        # 群主(同一连接先 join)改密码
+        w3 = FakeConn([
+            {"type": "join", "room": room, "user_id": "alice",
+             "display_name": "Alice", "join_secret": "sec-a"},
+            {"type": "set-invite", "room": room, "user_id": "alice", "invite": "newkey-1"},
+        ])
+        asyncio.run(chat._handle(w3))
+        assert any('"invite-set"' in x for x in w3.sent), w3.sent
+        assert r.invite_hash == chat._inv_hash("newkey-1")
+        # 已在成员表的 bob：不带任何 invite 重连(带原 join_secret) → 豁免放行
+        w4 = FakeConn([{"type": "join", "room": room, "user_id": "bob",
+                        "display_name": "Bob", "join_secret": "sec-b"}])
+        asyncio.run(chat._handle(w4))
+        out4 = [json.loads(x) for x in w4.sent]
+        assert any(o.get("type") == "joined" for o in out4), out4
+        assert not any(o.get("error") == "invite-required" for o in out4), out4
+        # 群主自己重连不带 invite 也豁免
+        w5 = FakeConn([{"type": "join", "room": room, "user_id": "alice",
+                        "display_name": "Alice", "join_secret": "sec-a"}])
+        asyncio.run(chat._handle(w5))
+        assert any('"joined"' in x for x in w5.sent), w5.sent
+        # 新成员/非成员：不带 invite 或带旧 invite 都被拒
+        for bad in (None, invite):
+            m = {"type": "join", "room": room, "user_id": "carol",
+                 "display_name": "Carol", "join_secret": "sec-c"}
+            if bad:
+                m["invite"] = bad
+            w6 = FakeConn([m])
+            asyncio.run(chat._handle(w6))
+            out6 = [json.loads(x) for x in w6.sent]
+            assert any(o.get("error") == "invite-required" for o in out6), out6
+            assert not any(o.get("type") == "joined" for o in out6), out6
+        # 带新 invite 的新成员放行
+        w7 = FakeConn([{"type": "join", "room": room, "user_id": "carol",
+                        "display_name": "Carol", "join_secret": "sec-c",
+                        "invite": "newkey-1"}])
+        asyncio.run(chat._handle(w7))
+        assert any('"joined"' in x for x in w7.sent), w7.sent
+
+
+def test_chat_kick_bans_and_unban():
+    """踢出即封禁：被踢 user_id 重新 join 拒绝(banned)；非群主不能解封；改 invite 不解封；群主 unban 后可再进。"""
+    import asyncio
+    import json
+    with tempfile.TemporaryDirectory() as td:
+        os.environ["RELAY_TOKEN_FILE"] = str(Path(td) / "nonexistent.json")
+        os.environ["CHATROOM_STATE"] = "off"
+        chat = _load("_chat_ban", "chatroom_relay.py")
+        room = "banroom"
+        w1 = FakeConn([{"type": "join", "room": room, "user_id": "alice",
+                        "display_name": "Alice", "join_secret": "sec-a"}])
+        asyncio.run(chat._handle(w1))
+        invite = [json.loads(x) for x in w1.sent if '"joined"' in x][0]["invite"]
+        w2 = FakeConn([{"type": "join", "room": room, "user_id": "bob",
+                        "display_name": "Bob", "join_secret": "sec-b", "invite": invite}])
+        asyncio.run(chat._handle(w2))
+        assert any('"joined"' in x for x in w2.sent), w2.sent
+        r = chat._get_room(room)
+        # alice(同一连接先 join) 踢 bob
+        wk = FakeConn([
+            {"type": "join", "room": room, "user_id": "alice",
+             "display_name": "Alice", "join_secret": "sec-a"},
+            {"type": "kick", "room": room, "user_id": "alice", "target": "bob"},
+        ])
+        asyncio.run(chat._handle(wk))
+        outk = [json.loads(x) for x in wk.sent]
+        assert any(o.get("type") == "kicked-ok" for o in outk), outk
+        assert "bob" not in r.members and "bob" in r.banned
+        assert r.to_json().get("banned", {}).get("bob")
+        # bob 凭原 invite + 原 secret 重新 join → 拒绝 banned，不产生 joined
+        wb = FakeConn([{"type": "join", "room": room, "user_id": "bob",
+                        "display_name": "Bob", "join_secret": "sec-b", "invite": invite}])
+        asyncio.run(chat._handle(wb))
+        outb = [json.loads(x) for x in wb.sent]
+        assert any(o.get("error") == "banned" for o in outb), outb
+        assert not any(o.get("type") == "joined" for o in outb), outb
+        assert wb.closed
+        # 群主改 invite 不自动解封
+        ws = FakeConn([
+            {"type": "join", "room": room, "user_id": "alice",
+             "display_name": "Alice", "join_secret": "sec-a"},
+            {"type": "set-invite", "room": room, "user_id": "alice",
+             "invite": "another-key"},
+        ])
+        asyncio.run(chat._handle(ws))
+        assert any('"invite-set"' in x for x in ws.sent), ws.sent
+        assert "bob" in r.banned
+        # eve(非群主) 用新 invite 加入后尝试 unban → unban-denied
+        w2b = FakeConn([
+            {"type": "join", "room": room, "user_id": "eve",
+             "display_name": "Eve", "join_secret": "sec-e",
+             "invite": "another-key"},
+            {"type": "unban", "room": room, "user_id": "eve", "target": "bob"},
+        ])
+        asyncio.run(chat._handle(w2b))
+        assert any('"joined"' in x for x in w2b.sent), w2b.sent
+        assert any(json.loads(x).get("error") == "unban-denied" for x in w2b.sent), w2b.sent
+        assert "bob" in r.banned
+        # 群主 unban → bob 可凭 invite + 原 secret 再进
+        wu2 = FakeConn([
+            {"type": "join", "room": room, "user_id": "alice",
+             "display_name": "Alice", "join_secret": "sec-a"},
+            {"type": "unban", "room": room, "user_id": "alice", "target": "bob"},
+        ])
+        asyncio.run(chat._handle(wu2))
+        assert any('"unban-ok"' in x for x in wu2.sent), wu2.sent
+        assert "bob" not in r.banned
+        wb2 = FakeConn([{"type": "join", "room": room, "user_id": "bob",
+                         "display_name": "Bob", "join_secret": "sec-b",
+                         "invite": "another-key"}])
+        asyncio.run(chat._handle(wb2))
+        assert any('"joined"' in x for x in wb2.sent), wb2.sent
+        # 封禁名单随 joined 回执下发
+        jb = [json.loads(x) for x in wb2.sent if '"joined"' in x][0]
+        assert isinstance(jb.get("banned"), list)

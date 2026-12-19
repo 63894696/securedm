@@ -192,6 +192,9 @@ class Room:
         # 首次入群登记；之后同 user_id 必须出示同一 secret 才能 join(含离线后重连)。
         # 与成员表分离保存:成员离开后仍保留,防止身份空窗期被陌生人抢占。
         self.claims: dict[str, str] = {}
+        # 封禁名单:被群主踢出的 user_id -> {display_name, ts}。持久化(空群清理也保留)。
+        # 封禁期间 join 直接拒绝(error=banned);仅群主 unban 解除;改/清 invite 不自动解封。
+        self.banned: dict[str, dict] = {}
 
     def next_seq(self) -> int:
         self.seq += 1
@@ -237,11 +240,16 @@ class Room:
             out.append(ent)
         return out
 
+    def banned_list(self) -> list[dict]:
+        return [{"user_id": uid, "display_name": (v or {}).get("display_name", uid)}
+                for uid, v in self.banned.items()]
+
     def to_json(self) -> dict:
         return {"room_id": self.room_id, "seq": self.seq, "history": self.history,
                 "invite": "", "invite_hash": self.invite_hash,
                 "invite_claimed": self.invite_claimed, "owner": self.owner,
                 "muted": sorted(self.muted), "claims": self.claims,
+                "banned": self.banned,
                 "members": [{k: v for k, v in m.items() if k not in ("conn",)} | {"user_id": uid}
                             for uid, m in self.members.items()]}
 
@@ -330,9 +338,9 @@ async def _broadcast(room: Room, msg: dict, exclude: ServerConnection | None = N
 
 
 def _purge_empty_room_history(room: "Room") -> bool:
-    """空群清理历史(服务器落盘那份)。保留 invite 与 invite_claimed,重置 seq/owner/muted。
-    注意：invite_claimed 必须保留，否则群空了之后任何人输群名都能重新领邀请码。
-    返回是否有改动。"""
+    """空群清理历史(服务器落盘那份)。保留 invite/invite_claimed/claims/banned,重置 seq/owner/muted。
+    注意：invite_claimed 必须保留，否则群空了之后任何人输群名都能重新领邀请码；
+    banned 也必须保留，否则被踢者可在群空窗口期重新加入。返回是否有改动。"""
     changed = bool(room.history or room.seq or room.owner or room.muted)
     room.history = []
     room.seq = 0
@@ -379,6 +387,8 @@ def _load_state() -> None:
             r.owner = rd.get("owner", "")
             r.muted = set(str(u) for u in (rd.get("muted") or []))
             r.claims = {str(k): str(v) for k, v in (rd.get("claims") or {}).items()}
+            r.banned = {str(k): (v if isinstance(v, dict) else {})
+                        for k, v in (rd.get("banned") or {}).items()}
             # 成员不恢复连接,只恢复名册(online=False)
             for m in rd.get("members", []):
                 ent = {
@@ -439,11 +449,23 @@ async def _handle(ws: ServerConnection) -> None:
                     await _send(ws, {"type": "error", "error": "room+user_id required"})
                     continue
                 room = _get_room(room_id)
+                # 封禁检查(被踢出后禁止重新加入;仅群主 unban 解除;改/清 invite 不自动解封)
+                if user_id in room.banned:
+                    await _send(ws, {
+                        "type": "error", "error": "banned",
+                        "diagnosable": "你已被群主移出本群并禁止加入。需群主解封后才能重新进群。",
+                    })
+                    await ws.close(code=4003)
+                    return
                 # invite 门禁(方案1 强制)：
                 #   - 首入者(群尚无群主)放行，成为群主并在 joined 回执里拿到 invite 明文；
-                #   - 后来者必须带对 invite；群主显式清空 invite 后变开放群。
+                #   - 已在成员表的成员(断线/刷新重连)豁免 invite 校验：群主改密码/设密码
+                #     不应把现有成员锁在群外(身份由 join_secret claim 校验兜底)；
+                #   - 其他后来者(含被踢/超时清理后重新加入)必须带对 invite；群主清空 invite 后变开放群。
                 is_founder = not room.invite_claimed
-                if room.invite_hash and not is_founder and _inv_hash(str(msg.get("invite", "") or "")[:64]) != room.invite_hash:
+                _is_existing_member = user_id in room.members
+                if (room.invite_hash and not is_founder and not _is_existing_member
+                        and _inv_hash(str(msg.get("invite", "") or "")[:64]) != room.invite_hash):
                     await _send(ws, {"type": "error", "error": "invite-required"})
                     await ws.close(code=4003)
                     return
@@ -517,6 +539,7 @@ async def _handle(ws: ServerConnection) -> None:
                     "members": room.member_list(), "last_seq": room.seq,
                     "muted": sorted(room.muted),
                     "has_invite": bool(room.invite_hash),
+                    "banned": room.banned_list(),
                 }
                 # 首入者(群主)拿到 invite 明文，客户端据此自动记住并可复制邀请链接。
                 # 明文只发给群主一次，不广播、不入日志、不写 state；领取后清空明文并永久置位。
@@ -569,7 +592,7 @@ async def _handle(ws: ServerConnection) -> None:
                 _save_state()
 
             elif mtype == "kick":
-                # 仅群主可踢人(目标被移出并断连;可再进除非改 invite)
+                # 仅群主可踢人(目标被移出并断连,并封禁 user_id:需群主 unban 才能再进;改/清 invite 不解封)
                 if not room_id or not user_id:
                     continue
                 room = _ROOMS.get(room_id)
@@ -585,11 +608,17 @@ async def _handle(ws: ServerConnection) -> None:
                 vconn = victim.get("conn")
                 room.muted.discard(target)
                 del room.members[target]
+                # 踢出即封禁：记入 banned(user_id 维度,持久化),重新 join 直接拒绝。
+                # 仅群主 unban 解除;改/清 invite 不自动解封(否则踢完再改密码就把黑名单放了)。
+                room.banned[target] = {"display_name": victim.get("display_name", target),
+                                       "ts": int(time.time() * 1000)}
                 await _broadcast(room, {
                     "type": "member-left", "user_id": target,
                     "display_name": victim.get("display_name", target),
                     "reason": "kicked",
                 })
+                await _broadcast(room, {"type": "banned-updated", "room": room_id,
+                                        "banned": room.banned_list()})
                 await _send(ws, {"type": "kicked-ok", "target": target})
                 if vconn is not None:
                     try:
@@ -656,6 +685,26 @@ async def _handle(ws: ServerConnection) -> None:
                 room.invite = ""
                 await _send(ws, {"type": "invite-revoked", "room": room_id, "has_invite": False})
                 await _broadcast(room, {"type": "invite-updated", "room": room_id, "has_invite": False})
+                _save_state()
+
+            elif mtype == "unban":
+                # 仅群主可解封(被踢 user_id 解除封禁后才能凭 invite 重新进群)
+                if not room_id or not user_id:
+                    continue
+                room = _ROOMS.get(room_id)
+                target = str(msg.get("target", "") or "")[:64]
+                if room is None or user_id != room.owner:
+                    await _send(ws, {"type": "error", "error": "unban-denied",
+                                     "diagnosable": "仅群主可解封。"})
+                    continue
+                if target not in room.banned:
+                    await _send(ws, {"type": "error", "error": "not-banned",
+                                     "diagnosable": "该用户不在封禁名单。"})
+                    continue
+                room.banned.pop(target, None)
+                await _send(ws, {"type": "unban-ok", "target": target})
+                await _broadcast(room, {"type": "banned-updated", "room": room_id,
+                                        "banned": room.banned_list()})
                 _save_state()
 
             elif mtype == "transfer":

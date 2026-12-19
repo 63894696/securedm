@@ -7169,10 +7169,14 @@ _PAGE = r"""<!DOCTYPE html>
         <button type="button" onclick="groupSetInvite()" style="font-size:12px;padding:5px 10px;border-radius:6px;border:none;background:var(--acc);color:#fff;cursor:pointer">保存密码</button>
         <button type="button" onclick="copyGroupInviteLink()" style="font-size:12px;padding:5px 10px;border-radius:6px;border:1px solid var(--copper);color:var(--copper);background:#fff;cursor:pointer">复制邀请链接</button>
       </div>
-      <div id="gInviteLinkHint" style="font-size:11px;color:var(--dim);margin-top:6px;line-height:1.4;word-break:break-all">新群会自动生成入门密码并填在上面。① 保持密码：点「复制邀请链接」发给对方，对方粘贴链接即可进群（只输群名进不来）。改口令则编辑后点「保存密码」。② 变回开放群：清空输入框再点「保存密码」，之后对方直接输入群名就能进，无需发链接。</div>
+      <div id="gInviteLinkHint" style="font-size:11px;color:var(--dim);margin-top:6px;line-height:1.4;word-break:break-all">新群会自动生成入门密码并填在上面。① 保持密码：点「复制邀请链接」发给对方，对方粘贴链接即可进群（只输群名进不来）；同一链接可发多人。改口令则编辑后点「保存密码」，旧链接随即失效（现有成员不受影响，仍可正常重连）。② 变回开放群：清空输入框再点「保存密码」，之后对方直接输入群名就能进，无需发链接（开放期间任何知道群名的人都能进）。③ 踢出即封禁（被踢者不能再进），可在下方「已踢出/封禁」名单解封。</div>
     </div>
     <div style="margin-top:12px;font-size:11px;font-weight:600;color:var(--dim)">在场成员</div>
     <div id="gMemList" style="margin-top:4px"></div>
+    <div id="gBannedWrap" style="display:none;margin-top:10px">
+      <div style="font-size:11px;font-weight:600;color:var(--dim)">已踢出/封禁（解封后可凭邀请链接重新入群）</div>
+      <div id="gBannedList" style="margin-top:4px"></div>
+    </div>
   </div>
 </div>
 <div id="collabGuideModal"><div class="box">
@@ -8511,6 +8515,22 @@ function renderGroupMembers(){
   document.getElementById('gMemList').querySelectorAll('button[data-act]').forEach(btn=>{
     btn.onclick=()=>groupAdminAct(btn.getAttribute('data-act'),btn.getAttribute('data-uid'));
   });
+  const bw=document.getElementById('gBannedWrap');
+  const bl=document.getElementById('gBannedList');
+  if(bw&&bl){
+    const bans=Array.isArray(gState.banned)?gState.banned:[];
+    const showBans=amOwner&&bans.length>0;
+    bw.style.display=showBans?'block':'none';
+    bl.innerHTML=showBans?bans.map(b=>{
+      const buid=b.user_id||'';
+      return '<div style="padding:6px 0;border-bottom:1px solid var(--line);font-size:12px;display:flex;align-items:center;justify-content:space-between;gap:6px">'
+        +'<span>'+esc(b.display_name||buid)+' <span style="color:var(--dim);font-family:var(--font-mono);font-size:11px">id '+esc(buid)+'</span></span>'
+        +'<button type="button" data-act="unban" data-uid="'+esc(buid)+'" style="font-size:11px;padding:3px 8px;border-radius:6px;border:1px solid var(--teal);color:var(--teal);background:var(--panel);cursor:pointer">解封</button></div>';
+    }).join(''):'';
+    bl.querySelectorAll('button[data-act]').forEach(btn=>{
+      btn.onclick=()=>groupAdminAct(btn.getAttribute('data-act'),btn.getAttribute('data-uid'));
+    });
+  }
   try{ loadGroupCollabPanel(); }catch(e){}
 }
 function _collabRoleChip(label, value, tone){
@@ -8951,7 +8971,8 @@ async function saveGroupCollabRoles(){
 function groupAdminAct(act,uid){
   if(!gState.ws||gState.ws.readyState!==1||!gState.id){alert('群未连接');return;}
   if(!uid)return;
-  if(act==='kick'&&!confirm('确定踢出该成员？'))return;
+  if(act==='kick'&&!confirm('确定踢出该成员？踢出后该 user_id 将被禁止再次加入（可在封禁名单解封）。'))return;
+  if(act==='unban'&&!confirm('解封后该成员可凭邀请链接重新加入本群。确定解封？'))return;
   if(act==='transfer'&&!confirm('确定把群主转让给该成员？转让后你将失去踢人/禁言/设密钥权限。'))return;
   gState.ws.send(JSON.stringify({type:act,room:gState.room,user_id:gState.id.user_id,target:uid}));
 }
@@ -8991,7 +9012,7 @@ function pauseGroupSession(){
   /* 切回私信时不断开群 WS,仅清 UI 绑定;后台仍可收预览 */
   gState.uiBound=false;
 }
-const gState={ws:null,wsRoom:'',room:'',id:null,displayName:'',pendingInvite:'',inviteKey:'',members:{},lastSeq:0,uiBound:false,msgIds:new Set(),reconnectTimer:null,switching:false,connGen:0,owner:'',muted:new Set(),hasInvite:false,replaced:false,announcedJoin:false,historyAnnounced:false,joinBurst:0,joinBurstAt:0};
+const gState={ws:null,wsRoom:'',room:'',id:null,displayName:'',pendingInvite:'',inviteKey:'',members:{},lastSeq:0,uiBound:false,msgIds:new Set(),reconnectTimer:null,switching:false,connGen:0,owner:'',muted:new Set(),hasInvite:false,banned:[],replaced:false,announcedJoin:false,historyAnnounced:false,joinBurst:0,joinBurstAt:0};
 function setGroupRoomTitle(room){
   const title=document.getElementById('chatTitle');
   if(!title) return;
@@ -9573,7 +9594,12 @@ function connectGroupWs(){
     if(gen!==gState.connGen||gState.room!==room||gState.replaced){try{ws.close();}catch(e){}return;}
     const join={type:'join',room:room,user_id:gState.id.user_id,display_name:gState.displayName||window._activeUser||'anon',token:TOKEN};
     if(xpub){ join.e2e_x25519=xpub; join.suites=[2]; }
-    if(gState.pendingInvite) join.invite=gState.pendingInvite;
+    try{
+      // 重连/刷新后仍用本机记住的最新入门密码(群主改密码不把现有成员锁在外面;服务端对已在群成员也豁免 invite)
+      const _invStored=(loadRoomInviteKeys()[room]||'').trim();
+      const _inv=_clipStr(gState.pendingInvite||_invStored||gState.inviteKey, GROUP_LIMITS.invite);
+      if(_inv) join.invite=_inv;
+    }catch(e){}
     try{ join.join_secret=_groupJoinSecret(room); }catch(e){ console.warn('join secret', e); }
     ws.send(JSON.stringify(join));
     gState.wsRoom=room;
@@ -9595,8 +9621,9 @@ function connectGroupWs(){
       }
       gState.owner=msg.owner||'';
       gState.hasInvite=!!msg.has_invite;
+      gState.banned=Array.isArray(msg.banned)?msg.banned:[];
       if(!gState.inviteKey) gState.inviteKey=(loadRoomInviteKeys()[gState.room]||'');
-      if(gState.pendingInvite){gState.inviteKey=gState.pendingInvite;saveRoomInviteKey(gState.room,gState.pendingInvite);}
+      if(gState.pendingInvite){gState.inviteKey=gState.pendingInvite;saveRoomInviteKey(gState.room,gState.pendingInvite);gState.pendingInvite='';}
       // 方案1：服务端为首入者(群主)下发新群 invite 明文，自动记住，
       // 这样群主点「复制邀请链接」即可带码发出，无需手填入门密钥。
       if(msg.invite){
@@ -9674,6 +9701,11 @@ function connectGroupWs(){
       gState.hasInvite=!!msg.has_invite;
       appendGroupSys(gState.hasInvite?'群主已设置入门密码':'群主已取消入门密码');
       if(gState.uiBound) renderGroupMembers();
+    }else if(msg.type==='banned-updated'){
+      gState.banned=Array.isArray(msg.banned)?msg.banned:[];
+      if(gState.uiBound) renderGroupMembers();
+    }else if(msg.type==='unban-ok'){
+      appendGroupSys('已解封 '+(msg.target||''));
     }else if(msg.type==='owner-changed'){
       gState.owner=msg.owner||'';
       if(!gState.owner){
@@ -9772,6 +9804,12 @@ function connectGroupWs(){
         return;
       }
       appendGroupSys('错误: '+(msg.error||msg.diagnosable||JSON.stringify(msg)));
+      if(msg.error==='banned'){
+        gState.authFailed=true;
+        clearTimeout(gState.reconnectTimer);
+        appendGroupSys('你已被群主移出本群并禁止再加入。需群主解封后才能重新进群。');
+        return;
+      }
       if(msg.error==='kicked'){
         appendGroupSys('你已被移出本群');
         leaveCurrentGroup();
@@ -9820,6 +9858,8 @@ async function openGroupChat(room){
     gState.lastSeq=0;
     gState.announcedJoin=false;
     gState.historyAnnounced=false;
+    gState.banned=[];
+    try{ gState.inviteKey=(loadRoomInviteKeys()[room]||''); }catch(e){ gState.inviteKey=''; }
   }
   cur={kind:'group',room:room,display_name:room};
   clearUnread('group', room);
