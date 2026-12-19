@@ -19,7 +19,7 @@ SecureDM 是**独立项目**：可以单独部署、单独分发，也可以被�
 | 群聊中继 | `chatroom_relay.py`、`chatroom_client.py` | WebSocket 房间定序 + 成员/历史 |
 | 语音信令 | `ws_signal_server.py` | 群语音频道的信令与计时 |
 | 群语音账本 | `voice_billing.py` | 赠送额度 / 预付时长的本地账本 |
-| 发码站（内测充值） | `voice_code_portal.py` | 个人收款码下单 + 人工/自动发码，给 `voice_billing` 充值 |
+| 发码站（内测充值） | `voice_code_portal.py`、`voice_x402.py` | 私人订单访问密钥；传统转账人工确认；可选 Base Sepolia x402 exact 结算后幂等发码 |
 | 加联系人 / 身份轮换 | `simplex_auto_accept.py`、`simplex_rotation.py` | 邀请链接经审批闸后自动接受；换假名 / 重建连接切断可链接性 |
 | 协作编排 | `securedm_collab_bus.py`、`securedm_lead_loop.py`、`securedm_local_collab.py`、`securedm_seat_presets.py`、`packs/` | 席位、@ 派活、Pack 规则、产物验收 |
 | 群聊 E2E | `securedm_groupchat_e2e.py`（协议参考）、`securedm_web.py`（Web 端内嵌实现） | suite=2：X25519 + HKDF 房间钥分发，AES-256-GCM 加密（浏览器 WebCrypto + 纯 JS X25519，与 Python 逐字节互通）。Web/客户端与 agent/席位短连接均已接入 |
@@ -69,6 +69,11 @@ cargo run
 | `SECUREDM_OPEN_API` | `0` | 是否允许 agent 读取明文（需显式打开） |
 | `SECUREDM_API_RL_*`、`SECUREDM_FLOOD_*` | 内置 | 接口限流与刷屏静音 |
 | `VOICE_BILLING_ENABLED`、`VOICE_TRIAL_MINUTES` | `1`、`120` | 语音账本开关与每月赠送额度 |
+| `VOICE_X402_ENABLED` | `0` | 显式启用 Base Sepolia 测试网付款；代码不支持主网 |
+| `VOICE_X402_PAY_TO` | — | Base Sepolia 收款 EVM 地址；仅使用测试 USDC |
+| `VOICE_X402_FACILITATOR_URL` | `https://x402.org/facilitator` | 测试网 facilitator；生产环境不得沿用 |
+| `VOICE_X402_PUBLIC_ORIGIN` | `https://dm.babelspan.com` | x402 challenge 中的公开资源 origin |
+| `VOICE_X402_PAYER_ORDER_MAX` | `5` | 同一 payer 的 24 小时 x402 订单上限 |
 | `WS_SIGNAL_PORT` / `WS_SIGNAL_PUBLIC_HOST` | `18810` / — | 语音信令端口与对外地址 |
 | `CHATROOM_PORT` / `CHATROOM_PUBLIC_HOST` | `18811` / — | 群聊中继端口与对外地址 |
 | `SECUREDM_ICE_SERVERS` | — | WebRTC ICE/TURN 服务器（JSON 数组，格式同 `RTCPeerConnection` 的 `iceServers`）；未设时仅用 Google STUN。配置文件 `securedm_network.json` 里的 `ice_servers` 同效。
@@ -78,6 +83,30 @@ cargo run
 | `CHATROOM_STATE` / `VOICE_BILLING_PATH` / `VOICE_BILLING_AUDIT` | 用户目录 `aureon/` | 群聊历史、语音账本与审计文件（`CHATROOM_STATE=off` 关闭落盘） |
 
 本机数据默认在 `%USERPROFILE%\.local\share\aureon\`（Linux/macOS 为 `~/.local/share/aureon/`）。
+
+### 发码站与 x402 测试网
+
+默认不开放 x402。只在隔离的 Base Sepolia 测试环境配置 `VOICE_X402_ENABLED=1` 和测试网收款地址后，充值页才加载浏览器钱包客户端；页面使用官方 x402 TypeScript/Python SDK 和测试 facilitator。默认套餐测试标价为 `$0.15 / $0.45 / $1.40 USDC`，可在 `VOICE_PORTAL_CFG` 指向的配置文件中调整。
+
+用户的钱包只在本机签署 EIP-712/EIP-3009 授权，不向 SecureDM 提供助记词或私钥。兑换码在 facilitator 结算回执核验后发放；订单号不是领取凭证，查询和领取还需要独立的订单访问密钥。访问密钥只在创建时返回，页面临时保存在当前标签页会话并允许复制备份。`/api/order/paid` 仅提交用户声明，不会触发发码；旧自动发码设置已停用。
+
+语音时长按经过群成员状态与 Ed25519 签名校验的 `user_id` 归属，信令客户端提交的 `account` 不参与语音计费身份选择。服务端按连接计时，并在断线或切换房间时结算尚未到周期扣费点的尾段；额度耗尽后的只听宽限期不计费。
+
+**不要把测试网开关当作生产准入。** 本实现未配置地区合规分流，也未实现 Base 主网、退款或生产金库管理。公开启用任何虚拟资产支付前，必须先完成受信任的地区访问控制、法规审查、金库/密钥治理、退款与告警流程；本地或生产服务均未由本次代码改动自动启用/部署。
+
+构建前端钱包 bundle：
+
+```bash
+cd voice_pay_web
+npm ci
+npm run build
+```
+
+相关回归：
+
+```bash
+python -m pytest -q test_voice_portal_privacy.py
+```
 
 ## 测试
 

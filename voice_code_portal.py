@@ -3,16 +3,12 @@
 正确流程(个人码无支付回调):
   1) 选套餐/支付方式 → 创建订单 + 出示收款码
   2) 用户点「我已付款」→ 订单进入「待确认」
-  3) 发码二选一:
-       - 人工: /admin 核对到账后点确认
-       - 自动: 开启 auto_approve 后,延迟 N 秒无人拒绝则自动 mint(可随时关闭)
-  4) 用户用订单号查询 / 页面轮询拿到 VX- 码 → 密信兑换
+  3) 传统转账由管理员核对到账后人工发码；x402 只在 facilitator 结算成功后发码
+  4) 订单号只作公开标识；查询和领码还需要独立的订单访问密钥
 
 环境:
   VOICE_PORTAL_HOST / VOICE_PORTAL_PORT   默认 127.0.0.1:18821
   VOICE_PORTAL_ADMIN_TOKEN                管理确认必填(公网务必设置)
-  VOICE_PORTAL_AUTO_APPROVE               1=默认开启自动发码(写入 cfg,可在 /admin 改)
-  VOICE_PORTAL_AUTO_APPROVE_DELAY_SEC     默认延迟秒数(默认 120)
   VOICE_PORTAL_CFG / VOICE_BILLING_*      配置与账本
 
 启动: python voice_code_portal.py
@@ -23,6 +19,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import secrets
 import sys
 import threading
@@ -36,6 +33,7 @@ _HERE = Path(__file__).resolve().parent
 if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
 import voice_billing as vb  # noqa: E402
+import voice_x402  # noqa: E402
 
 HOST = os.environ.get("VOICE_PORTAL_HOST", "127.0.0.1")
 PORT = int(os.environ.get("VOICE_PORTAL_PORT", "18821"))
@@ -63,7 +61,10 @@ ORDER_CREATE_IP_WINDOW = max(
     60.0,
     float(os.environ.get("VOICE_PORTAL_ORDER_IP_WINDOW", str(24 * 3600)) or (24 * 3600)),
 )
+X402_PAYER_ORDER_MAX = max(1, int(os.environ.get("VOICE_X402_PAYER_ORDER_MAX", "5") or "5"))
 _AUTO_STOP = threading.Event()
+_X402_GATEWAY: Any = None
+_X402_GATEWAY_LOCK = threading.Lock()
 
 
 def _env_truthy(name: str, default: str = "0") -> bool:
@@ -120,7 +121,7 @@ def _default_warning(lang: str = "zh", *, auto: bool = False) -> str:
         return (
             "Payment: scan the personal WeChat/Alipay QR code, put the order ID in the payment note, "
             "then tap “I’ve paid”. After an admin confirms the transfer, this page shows your redeem "
-            "code automatically (you can also look it up by order ID)."
+            "code. Order lookup also requires the private access key."
         )
     if auto:
         return (
@@ -129,12 +130,12 @@ def _default_warning(lang: str = "zh", *, auto: bool = False) -> str:
         )
     return (
         "付款说明：个人微信/支付宝收款码扫码时请在备注填写订单号，然后点「我已付款」。"
-        "管理员核对到账并确认后，本页自动显示兑换码（也可凭订单号查询）。"
+        "管理员核对到账并确认后，本页显示兑换码；查询需要订单号和订单访问密钥。"
     )
 
 
 def _default_cfg() -> dict[str, Any]:
-    auto_on = _env_truthy("VOICE_PORTAL_AUTO_APPROVE", "0")
+    auto_on = False
     return {
         "title": "密信语音 · 内测充值",
         "title_en": "SecureDM Voice · Beta Top-Up",
@@ -150,9 +151,9 @@ def _default_cfg() -> dict[str, Any]:
         # 对齐早期活动:兑换码有效期到年底(运行时用 days_until_campaign_end 覆盖更准)
         "code_days": None,
         "packages": [
-            {"id": "p30", "label": "30 分钟", "label_en": "30 min", "minutes": 30, "price_cny": 1},
-            {"id": "p120", "label": "2 小时", "label_en": "2 hours", "minutes": 120, "price_cny": 3},
-            {"id": "p600", "label": "10 小时", "label_en": "10 hours", "minutes": 600, "price_cny": 10},
+            {"id": "p30", "label": "30 分钟", "label_en": "30 min", "minutes": 30, "price_cny": 1, "price_usdc": "$0.15"},
+            {"id": "p120", "label": "2 小时", "label_en": "2 hours", "minutes": 120, "price_cny": 3, "price_usdc": "$0.45"},
+            {"id": "p600", "label": "10 小时", "label_en": "10 hours", "minutes": 600, "price_cny": 10, "price_usdc": "$1.40"},
         ],
         "pay_methods": [
             {
@@ -194,8 +195,17 @@ def load_cfg() -> dict[str, Any]:
             changed = False
             dflt = _default_cfg()
             warn = str(data.get("warning") or "")
-            if ("直接发兑换码" in warn) or ("没有自动到账通知" in warn) or ("本页会自动显示兑换码" in warn):
+            warn_en = str(data.get("warning_en") or "")
+            if (
+                ("直接发兑换码" in warn)
+                or ("没有自动到账通知" in warn)
+                or ("本页会自动显示兑换码" in warn)
+                or ("自动发码" in warn)
+                or ("也可凭订单号查询" in warn)
+                or ("Auto-issue is on" in warn_en)
+            ):
                 data["warning"] = dflt["warning"]
+                data["warning_en"] = dflt["warning_en"]
                 changed = True
             if not str(data.get("warning_en") or "").strip():
                 data["warning_en"] = dflt["warning_en"]
@@ -222,9 +232,13 @@ def load_cfg() -> dict[str, Any]:
                     if not isinstance(p, dict):
                         continue
                     src = by_id.get(str(p.get("id")))
-                    if src and not p.get("label_en"):
-                        p["label_en"] = src["label_en"]
-                        changed = True
+                    if src:
+                        if not p.get("label_en"):
+                            p["label_en"] = src["label_en"]
+                            changed = True
+                        if not p.get("price_usdc"):
+                            p["price_usdc"] = src["price_usdc"]
+                            changed = True
             pay_by = {str(p["id"]): p for p in dflt["pay_methods"]}
             pays = data.get("pay_methods") or []
             if isinstance(pays, list):
@@ -240,7 +254,10 @@ def load_cfg() -> dict[str, Any]:
                             p["hint_en"] = src["hint_en"]
                             changed = True
             if "auto_approve" not in data:
-                data["auto_approve"] = _env_truthy("VOICE_PORTAL_AUTO_APPROVE", "0")
+                data["auto_approve"] = False
+                changed = True
+            elif data.get("auto_approve"):
+                data["auto_approve"] = False
                 changed = True
             if "auto_approve_delay_sec" not in data:
                 data["auto_approve_delay_sec"] = _env_auto_delay_default()
@@ -275,7 +292,7 @@ def get_auto_approve_settings() -> dict[str, Any]:
     except (TypeError, ValueError):
         max_price_f = None
     return {
-        "enabled": bool(cfg.get("auto_approve")),
+        "enabled": False,
         "delay_sec": delay,
         "max_price_cny": max_price_f,
     }
@@ -291,10 +308,15 @@ def set_auto_approve_settings(
 ) -> dict[str, Any]:
     if not ADMIN_TOKEN or admin_token != ADMIN_TOKEN:
         return {"ok": False, "error": "unauthorized", "diagnosable": "管理员口令错误或未配置"}
+    if enabled:
+        return {
+            "ok": False,
+            "error": "auto_approve_disabled",
+            "diagnosable": "自动发码已移除；仅管理员人工确认或 x402 结算成功后发码",
+        }
     with _LOCK:
         cfg = load_cfg()
-        if enabled is not None:
-            cfg["auto_approve"] = bool(enabled)
+        cfg["auto_approve"] = False
         if delay_sec is not None:
             cfg["auto_approve_delay_sec"] = max(0, int(delay_sec))
         if clear_max_price:
@@ -320,6 +342,20 @@ def _load_orders() -> dict[str, Any]:
     except Exception:  # noqa: BLE001
         pass
     return {"orders": {}}
+
+
+def _new_order_access_secret() -> str:
+    return secrets.token_urlsafe(32)
+
+
+def _access_secret_hash(secret: str) -> str:
+    return hashlib.sha256(secret.encode("utf-8")).hexdigest()
+
+
+def _has_order_access(order: dict[str, Any], secret: str) -> bool:
+    expected = str(order.get("access_secret_hash") or "")
+    supplied = _access_secret_hash(secret) if secret else ""
+    return bool(expected and supplied and secrets.compare_digest(expected, supplied))
 
 
 def _save_orders(data: dict[str, Any]) -> None:
@@ -363,29 +399,67 @@ def _pkg(cfg: dict[str, Any], pid: str) -> dict[str, Any] | None:
     return None
 
 
+def _valid_usdc_price(value: Any) -> bool:
+    price = str(value or "").strip()
+    return bool(re.fullmatch(r"\$(?:0|[1-9]\d*)(?:\.\d{1,6})?", price)) and float(price[1:]) > 0
+
+
+def _x402_gateway() -> Any:
+    global _X402_GATEWAY
+    if not voice_x402.enabled():
+        raise RuntimeError(voice_x402.configuration_error())
+    with _X402_GATEWAY_LOCK:
+        if _X402_GATEWAY is None:
+            _X402_GATEWAY = voice_x402.Gateway()
+        return _X402_GATEWAY
+
+
+def _x402_resource_url(order_id: str) -> str:
+    origin = (
+        os.environ.get("VOICE_X402_PUBLIC_ORIGIN", "").strip()
+        or "https://dm.babelspan.com"
+    ).rstrip("/")
+    base = os.environ.get("VOICE_PORTAL_PUBLIC_BASE", "/").strip() or "/"
+    if not base.startswith("/"):
+        base = "/" + base
+    if not base.endswith("/"):
+        base += "/"
+    return f"{origin}{base}api/topup/orders/{order_id}/pay"
+
+
 def _status_diag(status: str, *, lang: str = "zh", reject_reason: str = "", auto: bool = False) -> str:
     st = str(status or "")
     if lang == "en":
         awaiting = (
             "Submitted. Auto-issue is on — your code will appear here shortly. Keep the order ID."
             if auto
-            else "Submitted for review. After admin confirms payment, this page shows your code automatically. Keep the order ID."
+            else             "Submitted for review. After admin confirms payment, this page shows your code. Keep the order ID and private access key."
         )
         return {
-            "created": "Scan to pay, put the order ID in the note, then tap “I’ve paid”.",
+            "created": "Scan to pay, put the order ID in the note, then tap “I’ve paid”. Keep the private access key.",
             "awaiting_review": awaiting,
             "approved": "Payment confirmed. Copy the redeem code into SecureDM voice channel.",
+            "settling": "Payment is being settled. Keep this page open or check the order again shortly.",
+            "settled": "Payment settled. Your redeem code is being prepared.",
+            "fulfilled": "Payment confirmed. Your redeem code is ready.",
+            "failed": "Payment was not settled. Create a new order to try again.",
+            "settlement_review": "Payment needs manual reconciliation. Contact support with the order ID.",
             "rejected": "Order rejected: " + (reject_reason or "no reason given"),
         }.get(st, "")
     awaiting_zh = (
         "已提交。自动发码已开启，兑换码稍后会出现在本页；请保留订单号。"
         if auto
-        else "已提交待确认。管理员核对到账后，本页会自动显示兑换码；请保留订单号。"
+        else         "已提交待确认。管理员核对到账后，本页显示兑换码；请保留订单号和订单访问密钥。"
     )
     return {
-        "created": "请扫码付款，备注填订单号，然后点「我已付款」。",
+        "created": "请扫码付款，备注填订单号，然后点「我已付款」。请保留订单访问密钥。",
         "awaiting_review": awaiting_zh,
         "approved": "已确认到账，请复制兑换码到密信语音频道兑换。",
+        "settling": "付款正在结算中，请稍后刷新查询。",
+        "settled": "付款已结算，正在生成兑换码。",
+        "fulfilled": "付款已确认，兑换码已就绪。",
+        "failed": "付款未完成，请重新创建订单。",
+        "settlement_review": "付款需要人工核对，请联系支持并提供订单号。",
         "rejected": "订单已拒绝：" + (reject_reason or "未说明"),
     }.get(st, "")
 
@@ -399,13 +473,15 @@ def _public_order(o: dict[str, Any], *, lang: str = "zh") -> dict[str, Any]:
         "package_id": o.get("package_id"),
         "minutes": o.get("minutes"),
         "price_cny": o.get("price_cny"),
+        "price_usdc": o.get("price_usdc"),
         "pay_method": o.get("pay_method"),
+        "payment_network": o.get("payment_network"),
+        "tx_hash": o.get("tx_hash"),
         "note": o.get("note"),
         "created_at": o.get("created_at"),
         "paid_at": o.get("paid_at"),
         "approved_at": o.get("approved_at"),
         "approved_by": o.get("approved_by"),
-        "code": o.get("code") if o.get("status") == "approved" else None,
         "expires_days": o.get("expires_days"),
         "diagnosable": _status_diag(str(o.get("status") or ""), lang=lang, reject_reason=reason, auto=auto),
         "diagnosable_zh": _status_diag(str(o.get("status") or ""), lang="zh", reject_reason=reason, auto=auto),
@@ -449,9 +525,20 @@ def create_order(
     pkg = _pkg(cfg, package_id)
     if not pkg:
         return {"ok": False, "error": "bad_package", "diagnosable": "未知套餐"}
-    methods = {str(m.get("id")) for m in (cfg.get("pay_methods") or []) if isinstance(m, dict)}
+    if pay_method == "x402" and not voice_x402.enabled():
+        return {"ok": False, "error": "x402_disabled", "diagnosable": "Base Sepolia x402 未启用"}
+    methods = {
+        str(m.get("id"))
+        for m in (cfg.get("pay_methods") or [])
+        if isinstance(m, dict) and str(m.get("id")) != "x402"
+    }
+    if voice_x402.enabled():
+        methods.add("x402")
     if pay_method not in methods:
         return {"ok": False, "error": "bad_pay", "diagnosable": "未知支付方式"}
+    price_usdc = pkg.get("price_usdc") if pay_method == "x402" else None
+    if pay_method == "x402" and not _valid_usdc_price(price_usdc):
+        return {"ok": False, "error": "bad_x402_price", "diagnosable": "该套餐缺少有效的 USDC 测试网价格"}
     ip = _normalize_ip(client_ip)
     now = time.time()
     with _LOCK:
@@ -482,7 +569,8 @@ def create_order(
                     "used": used,
                     "window_hours": round(ORDER_CREATE_IP_WINDOW / 3600.0, 2),
                 }
-        oid = "VO" + secrets.token_hex(8).upper()   # 64-bit 熵(原 4 字节可被枚举)
+        oid = "VO" + secrets.token_hex(16).upper()
+        access_secret = _new_order_access_secret()
         days = cfg.get("code_days")
         try:
             days_i = int(days) if days is not None else vb.days_until_campaign_end()
@@ -493,9 +581,11 @@ def create_order(
         order = {
             "id": oid,
             "status": "created",
+            "access_secret_hash": _access_secret_hash(access_secret),
             "package_id": package_id,
             "minutes": int(pkg.get("minutes") or 0),
-            "price_cny": pkg.get("price_cny"),
+            "price_cny": None if pay_method == "x402" else pkg.get("price_cny"),
+            "price_usdc": price_usdc,
             "pay_method": pay_method,
             "note": (note or "")[:64],
             "created_at": now,
@@ -507,7 +597,7 @@ def create_order(
         }
         data["orders"][oid] = order
         _save_orders(data)
-    return {"ok": True, "order": _public_order(order)}
+    return {"ok": True, "order": _public_order(order), "access_secret": access_secret}
 
 
 def _price_ok_for_auto(o: dict[str, Any], max_price: float | None) -> bool:
@@ -521,7 +611,9 @@ def _price_ok_for_auto(o: dict[str, Any], max_price: float | None) -> bool:
 
 def _mint_into_order(o: dict[str, Any], *, approved_by: str) -> None:
     """持锁调用:给订单 mint 并标 approved。已有码则幂等返回。"""
-    if o.get("status") == "approved" and o.get("code"):
+    if o.get("pay_method") == "x402":
+        raise ValueError("x402_settlement_required")
+    if o.get("status") in ("approved", "fulfilled") and o.get("code"):
         return
     minutes = int(o.get("minutes") or 0)
     if minutes <= 0:
@@ -547,61 +639,275 @@ def _mint_into_order(o: dict[str, Any], *, approved_by: str) -> None:
         o["paid_at"] = o["approved_at"]
 
 
-def mark_paid(order_id: str) -> dict[str, Any]:
-    auto = get_auto_approve_settings()
+def mark_paid(order_id: str, access_secret: str) -> dict[str, Any]:
     with _LOCK:
         data = _load_orders()
         o = data["orders"].get(order_id)
         if not isinstance(o, dict):
             return {"ok": False, "error": "not_found", "diagnosable": "订单不存在"}
-        if o.get("status") == "approved":
+        if not _has_order_access(o, access_secret):
+            return {"ok": False, "error": "unauthorized", "diagnosable": "订单访问密钥无效"}
+        if o.get("status") in ("approved", "fulfilled"):
             return {"ok": True, "order": _public_order(o)}
         if o.get("status") == "rejected":
             return {"ok": False, "error": "rejected", "diagnosable": _public_order(o)["diagnosable"]}
+        if o.get("status") not in ("created", "awaiting_review"):
+            return {"ok": False, "error": "invalid_state"}
+        if o.get("pay_method") == "x402":
+            return {"ok": False, "error": "x402_only", "diagnosable": "x402 订单须由钱包完成链上付款"}
         o["status"] = "awaiting_review"
-        o["paid_at"] = time.time()
-        # 延迟 0 且金额在自动额度内 → 立即发码
-        if (
-            auto.get("enabled")
-            and int(auto.get("delay_sec") or 0) <= 0
-            and _price_ok_for_auto(o, auto.get("max_price_cny"))
-        ):
-            try:
-                _mint_into_order(o, approved_by="auto")
-            except Exception as e:  # noqa: BLE001
-                _save_orders(data)
-                return {
-                    "ok": False,
-                    "error": "auto_mint_failed",
-                    "diagnosable": f"自动发码失败: {e!r}",
-                }
-            _save_orders(data)
-            return {
-                "ok": True,
-                "order": _public_order(o),
-                "diagnosable": "已自动发码。",
-                "diagnosable_en": "Code issued automatically.",
-            }
+        o["paid_at"] = o.get("paid_at") or time.time()
         _save_orders(data)
-        diag = (
-            "已提交。自动发码开启中，稍后本页显示兑换码。"
-            if auto.get("enabled")
-            else "未发码。等待管理员确认到账。"
-        )
         return {
             "ok": True,
             "order": _public_order(o),
-            "diagnosable": diag,
+            "diagnosable": "已提交；此操作不证明付款，等待管理员核对到账。",
         }
 
 
-def get_order(order_id: str) -> dict[str, Any]:
+def get_order(order_id: str, access_secret: str) -> dict[str, Any]:
     with _LOCK:
         data = _load_orders()
         o = data["orders"].get(order_id)
         if not isinstance(o, dict):
             return {"ok": False, "error": "not_found", "diagnosable": "订单不存在"}
+        if not _has_order_access(o, access_secret):
+            return {"ok": False, "error": "unauthorized", "diagnosable": "订单访问密钥无效"}
         return {"ok": True, "order": _public_order(o)}
+
+
+def get_order_code(order_id: str, access_secret: str) -> dict[str, Any]:
+    with _LOCK:
+        data = _load_orders()
+        o = data["orders"].get(order_id)
+        if not isinstance(o, dict):
+            return {"ok": False, "error": "not_found", "diagnosable": "订单不存在"}
+        if not _has_order_access(o, access_secret):
+            return {"ok": False, "error": "unauthorized", "diagnosable": "订单访问密钥无效"}
+        if o.get("status") not in ("approved", "fulfilled") or not o.get("code"):
+            return {"ok": False, "error": "not_ready", "order": _public_order(o)}
+        return {"ok": True, "order": _public_order(o), "code": o["code"]}
+
+
+def _x402_payment_key(payment: Any, payer: str, network: str, asset: str) -> str:
+    payload = getattr(payment, "payload", None)
+    if not isinstance(payload, dict):
+        return ""
+    authorization = payload.get("authorization")
+    if not isinstance(authorization, dict):
+        return ""
+    nonce = str(authorization.get("nonce") or "").strip().lower()
+    if not nonce:
+        return ""
+    value = f"{network.lower()}:{asset.lower()}:{payer.lower()}:{nonce}"
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def _fulfill_settled_x402_order(order: dict[str, Any], data: dict[str, Any]) -> dict[str, Any]:
+    if order.get("status") == "fulfilled" and order.get("code"):
+        return {"ok": True, "order": _public_order(order)}
+    if order.get("status") != "settled":
+        return {"ok": False, "error": "invalid_state"}
+    code = vb.mint_code_once(
+        int(order.get("minutes") or 0),
+        f"x402:{order['id']}",
+        note=f"portal-x402:{order['id']}",
+        days=int(order.get("expires_days") or vb.days_until_campaign_end()),
+    )
+    order["code"] = code
+    order["status"] = "fulfilled"
+    order["approved_at"] = order.get("approved_at") or time.time()
+    order["approved_by"] = "x402"
+    _save_orders(data)
+    return {"ok": True, "order": _public_order(order)}
+
+
+def x402_pay_order(
+    order_id: str,
+    access_secret: str,
+    payment_header: str,
+) -> tuple[dict[str, Any], int, dict[str, str]]:
+    with _LOCK:
+        data = _load_orders()
+        order = data["orders"].get(order_id)
+        if not isinstance(order, dict):
+            return {"ok": False, "error": "not_found"}, 404, {}
+        if not _has_order_access(order, access_secret):
+            return {"ok": False, "error": "unauthorized"}, 401, {}
+        if order.get("pay_method") != "x402":
+            return {"ok": False, "error": "wrong_payment_method"}, 400, {}
+        if order.get("status") == "fulfilled":
+            return (
+                {"ok": True, "order": _public_order(order)},
+                200,
+                {"PAYMENT-RESPONSE": str(order.get("payment_response_header") or "")},
+            )
+        if order.get("status") == "settled":
+            result = _fulfill_settled_x402_order(order, data)
+            return result, 200, {"PAYMENT-RESPONSE": str(order.get("payment_response_header") or "")}
+        if order.get("status") == "settling":
+            return {
+                "ok": False,
+                "error": "settlement_pending",
+                "order": _public_order(order),
+                "diagnosable": "结算结果仍在确认；为避免重复扣款，请稍后查询订单状态。",
+            }, 202, {}
+        if order.get("status") != "created":
+            return {"ok": False, "error": "invalid_state", "order": _public_order(order)}, 409, {}
+        if not voice_x402.enabled():
+            return {"ok": False, "error": "x402_disabled"}, 503, {}
+
+        try:
+            price = str(order.get("price_usdc") or "")
+            if not _valid_usdc_price(price):
+                raise ValueError("invalid configured USDC price")
+            gateway = _x402_gateway()
+            requirements, resource = gateway.requirements(
+                price,
+                _x402_resource_url(order_id),
+                str(order.get("package_id") or ""),
+            )
+        except Exception as error:  # noqa: BLE001
+            print(f"[x402] requirements unavailable for {order_id}: {error!r}")
+            return {"ok": False, "error": "x402_unavailable"}, 503, {}
+
+        if not payment_header:
+            body, header = gateway.challenge(requirements, resource)
+            return body, 402, {"PAYMENT-REQUIRED": header}
+        try:
+            payment = gateway.decode_payment(payment_header)
+            verification = gateway.verify(payment, requirements)
+        except Exception as error:  # noqa: BLE001
+            print(f"[x402] payment verification error for {order_id}: {error!r}")
+            body, header = gateway.challenge(requirements, resource, error="invalid_payment")
+            return body, 402, {"PAYMENT-REQUIRED": header}
+        if not getattr(verification, "is_valid", False):
+            reason = str(getattr(verification, "invalid_reason", None) or "invalid_payment")
+            body, header = gateway.challenge(requirements, resource, error=reason)
+            return body, 402, {"PAYMENT-REQUIRED": header}
+
+        payer = str(getattr(verification, "payer", None) or "").strip()
+        payment_key = _x402_payment_key(
+            payment,
+            payer,
+            str(requirements.network),
+            str(requirements.asset),
+        )
+        if not payer or not payment_key:
+            body, header = gateway.challenge(requirements, resource, error="missing_eip3009_nonce")
+            return body, 402, {"PAYMENT-REQUIRED": header}
+        for existing_id, existing in data["orders"].items():
+            if (
+                existing_id != order_id
+                and isinstance(existing, dict)
+                and existing.get("payment_key") == payment_key
+            ):
+                body, header = gateway.challenge(requirements, resource, error="payment_replayed")
+                return body, 409, {"PAYMENT-REQUIRED": header}
+        cutoff = time.time() - ORDER_CREATE_IP_WINDOW
+        payer_orders = sum(
+            1
+            for existing_id, existing in data["orders"].items()
+            if existing_id != order_id
+            and isinstance(existing, dict)
+            and existing.get("pay_method") == "x402"
+            and str(existing.get("payment_payer") or "").lower() == payer.lower()
+            and float(existing.get("created_at") or 0) >= cutoff
+            and existing.get("status")
+            in ("settling", "settled", "fulfilled", "settlement_review")
+        )
+        if payer_orders >= X402_PAYER_ORDER_MAX:
+            return {
+                "ok": False,
+                "error": "payer_order_limited",
+                "diagnosable": "该钱包 24 小时内的测试网订单数已达上限。",
+            }, 429, {}
+
+        order["status"] = "settling"
+        order["payment_key"] = payment_key
+        order["payment_payer"] = payer
+        order["payment_network"] = str(requirements.network)
+        order["payment_asset"] = str(requirements.asset)
+        order["payment_amount"] = str(requirements.amount)
+        order["settlement_started_at"] = time.time()
+        _save_orders(data)
+        try:
+            settled = gateway.settle(payment, requirements)
+        except Exception as error:  # noqa: BLE001
+            order["settlement_error"] = "facilitator_unavailable"
+            _save_orders(data)
+            print(f"[x402] settlement outcome unknown for {order_id}: {error!r}")
+            return {
+                "ok": False,
+                "error": "settlement_pending",
+                "order": _public_order(order),
+                "diagnosable": "结算结果暂不可确认；请稍后查询，勿重复支付。",
+            }, 202, {}
+
+        tx_hash = str(getattr(settled, "transaction", "") or "")
+        settled_network = str(getattr(settled, "network", "") or "")
+        settled_payer = str(getattr(settled, "payer", "") or "")
+        settled_amount = str(getattr(settled, "amount", "") or "")
+        if not getattr(settled, "success", False):
+            order["tx_hash"] = tx_hash or None
+            order["settlement_error"] = str(
+                getattr(settled, "error_reason", None) or "settlement_failed"
+            )[:80]
+            if tx_hash:
+                order["status"] = "settling"
+            else:
+                order["status"] = "failed"
+            _save_orders(data)
+            return {
+                "ok": False,
+                "error": "settlement_pending" if tx_hash else "settlement_failed",
+                "order": _public_order(order),
+                "diagnosable": "结算结果待确认，请查询订单状态。" if tx_hash else "付款未结算，请重新创建订单。",
+            }, 202 if tx_hash else 402, {}
+        if (
+            not tx_hash
+            or settled_network != voice_x402.NETWORK
+            or (settled_payer and settled_payer.lower() != payer.lower())
+            or (settled_amount and settled_amount != str(requirements.amount))
+        ):
+            order["status"] = "settlement_review"
+            order["tx_hash"] = tx_hash or None
+            order["settlement_error"] = "settlement_receipt_mismatch"
+            _save_orders(data)
+            print(f"[x402] settlement receipt mismatch for {order_id}")
+            return {
+                "ok": False,
+                "error": "settlement_review",
+                "order": _public_order(order),
+                "diagnosable": "付款需要人工核对，请联系支持并提供订单号。",
+            }, 202, {}
+
+        try:
+            payment_response_header = gateway.settlement_header(settled)
+        except Exception as error:  # noqa: BLE001
+            order["status"] = "settlement_review"
+            order["tx_hash"] = tx_hash
+            order["settlement_error"] = "receipt_encoding_failed"
+            _save_orders(data)
+            print(f"[x402] receipt encoding failed for {order_id}: {error!r}")
+            return {
+                "ok": False,
+                "error": "settlement_review",
+                "order": _public_order(order),
+                "diagnosable": "付款需要人工核对，请联系支持并提供订单号。",
+            }, 202, {}
+
+        order["status"] = "settled"
+        order["tx_hash"] = tx_hash
+        order["payment_network"] = settled_network
+        order["payment_payer"] = settled_payer or payer
+        order["payment_amount"] = settled_amount or str(requirements.amount)
+        order["paid_at"] = time.time()
+        order["approved_at"] = order["paid_at"]
+        order["payment_response_header"] = payment_response_header
+        _save_orders(data)
+        result = _fulfill_settled_x402_order(order, data)
+        return result, 200, {"PAYMENT-RESPONSE": str(order["payment_response_header"])}
 
 
 def list_pending(*, include_created: bool = False) -> list[dict[str, Any]]:
@@ -638,8 +944,12 @@ def approve_order(order_id: str, admin_token: str) -> dict[str, Any]:
         o = data["orders"].get(order_id)
         if not isinstance(o, dict):
             return {"ok": False, "error": "not_found", "diagnosable": "订单不存在"}
+        if o.get("pay_method") == "x402":
+            return {"ok": False, "error": "settlement_required", "diagnosable": "x402 订单只能在 facilitator 结算成功后发码"}
         if o.get("status") == "approved" and o.get("code"):
-            return {"ok": True, "order": _public_order(o)}
+            admin_order = _public_order(o)
+            admin_order["code"] = o["code"]
+            return {"ok": True, "order": admin_order}
         try:
             _mint_into_order(o, approved_by="admin")
         except ValueError:
@@ -647,7 +957,9 @@ def approve_order(order_id: str, admin_token: str) -> dict[str, Any]:
         except Exception as e:  # noqa: BLE001
             return {"ok": False, "error": "mint_failed", "diagnosable": f"发码失败: {e!r}"}
         _save_orders(data)
-        return {"ok": True, "order": _public_order(o)}
+        admin_order = _public_order(o)
+        admin_order["code"] = o["code"]
+        return {"ok": True, "order": admin_order}
 
 
 def _auto_approve_tick() -> int:
@@ -701,6 +1013,8 @@ def reject_order(order_id: str, admin_token: str, reason: str = "") -> dict[str,
         o = data["orders"].get(order_id)
         if not isinstance(o, dict):
             return {"ok": False, "error": "not_found"}
+        if o.get("status") not in ("created", "awaiting_review"):
+            return {"ok": False, "error": "invalid_state", "diagnosable": "仅可拒绝尚未完成的订单"}
         o["status"] = "rejected"
         o["reject_reason"] = (reason or "未确认到账")[:120]
         _save_orders(data)
@@ -713,6 +1027,7 @@ _PAGE = r"""<!DOCTYPE html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>__TITLE__</title>
+__X402_SCRIPT__
 <style>
 :root{--bg:#f4f1ea;--ink:#1c1917;--mut:#78716c;--line:#d6d3d1;--acc:#0f766e;--bad:#b91c1c;--card:#fffefb}
 *{box-sizing:border-box}
@@ -776,14 +1091,20 @@ button:disabled{opacity:.5;cursor:not-allowed}
   <div class="panel" id="payPanel">
     <div id="labOid"></div>
     <div class="oid" id="oid"></div>
+    <div class="hint" id="accessRow" style="display:none"><span id="accessLabel"></span>
+      <code id="accessValue" style="word-break:break-all"></code>
+      <button type="button" id="copyAccess" class="sec" style="width:auto;padding:6px 10px"></button>
+    </div>
     <img id="qrImg" alt="QR">
     <div class="hint" id="qrHint"></div>
     <button type="button" id="btnPaid"></button>
+    <button type="button" id="btnX402" style="display:none"></button>
     <button type="button" id="btnPoll" class="sec"></button>
   </div>
   <div class="out" id="out"></div>
   <div class="foot"><span id="labLookup"></span>
     <input id="lookup" style="margin-top:6px">
+    <input id="lookupSecret" style="margin-top:6px" autocomplete="off">
     <button type="button" id="btnLookup" class="sec"></button>
   </div>
 </main>
@@ -794,9 +1115,11 @@ const UI={
   zh:{
     download:'打开密信网页入口', downloadHint:' · 浏览器即用，无需安装包',
     openPc:'电脑端打开', openPad:'平板端打开',
-    steps:'①选套餐 ②选支付并生成订单 ③扫码付款(备注填订单号) ④点「我已付款」 ⑤管理员后台确认后本页自动出码',
+    steps:'①选套餐与支付方式 ②完成支付 ③结算成功后领取语音兑换码',
+    x402Steps:'①选择 USDC 套餐 ②连接钱包并在 Base Sepolia 测试网签名 ③结算成功后领取语音兑换码',
     packages:'套餐', pay:'支付方式', note:'付款备注 / 昵称（可选）', notePh:'方便人工对账',
-    create:'生成订单并显示收款码', oidLab:'订单号（付款备注请填这个）',
+    create:'生成订单并显示收款码', createX402:'创建订单并连接钱包', oidLab:'订单号（付款备注请填这个）',
+    x402OidLab:'订单号（访问状态还需要下方私密密钥）',
     paid:'我已付款（提交待确认）', poll:'查询发码状态',
     lookup:'已有订单？直接查询：', lookupPh:'订单号 VOxxxxxxxxxxxxxxxx', lookupBtn:'查询',
     personalQr:'个人收款码', minutesUnit:'分钟',
@@ -805,14 +1128,21 @@ const UI={
     pasteHint:'粘贴到密信语音频道兑换 · ', minUnit:' 分钟',
     pendingPoll:' · 本页约每 4 秒自动查询', orderLab:'订单 ',
     queryFail:'查询失败', queryErr:'查询异常: ', awaiting:'待确认', rejected:'已拒绝', payScan:'请扫码付款',
-    qrAlt:'收款码'
+    qrAlt:'收款码',
+    accessKey:'订单访问密钥（请保密，可用于跨设备查询）',copyAccess:'复制密钥',
+    lookupSecretPh:'订单访问密钥',x402Label:'USDC · Base Sepolia 测试网',
+    walletPay:'Base Sepolia 测试网付款',
+    x402Pay:'连接钱包并支付 USDC（测试网）',x402Unavailable:'x402 钱包脚本未加载，请刷新后重试',
+    x402Pending:'x402 正在结算，请稍后查询',x402PriceMissing:'套餐未配置 USDC 测试网价格',
   },
   en:{
     download:'Open SecureDM web entry', downloadHint:' · Browser only — no install package',
     openPc:'Open on PC', openPad:'Open on tablet',
-    steps:'1) Choose a package  2) Choose payment & create order  3) Pay (note = order ID)  4) Tap “I’ve paid”  5) Code appears here after admin confirms',
+    steps:'1) Choose a package and payment method  2) Complete payment  3) Redeem voice credit after settlement',
+    x402Steps:'1) Choose a USDC package  2) Connect a wallet and sign on Base Sepolia testnet  3) Redeem voice credit after settlement',
     packages:'Packages', pay:'Payment method', note:'Payment note / nickname (optional)', notePh:'Helps manual reconciliation',
-    create:'Create order & show QR code', oidLab:'Order ID (put this in the payment note)',
+    create:'Create order & show QR code', createX402:'Create order and connect wallet', oidLab:'Order ID (put this in the payment note)',
+    x402OidLab:'Order ID (private access key below is also required)',
     paid:'I’ve paid (submit for review)', poll:'Check code status',
     lookup:'Already have an order? Look up:', lookupPh:'Order ID VOxxxxxxxxxxxxxxxx', lookupBtn:'Look up',
     personalQr:'Personal QR code', minutesUnit:'min',
@@ -821,10 +1151,17 @@ const UI={
     pasteHint:'Paste into SecureDM voice channel · ', minUnit:' min',
     pendingPoll:' · This page refreshes about every 4s', orderLab:'Order ',
     queryFail:'Lookup failed', queryErr:'Lookup error: ', awaiting:'Pending review', rejected:'Rejected', payScan:'Please scan to pay',
-    qrAlt:'Payment QR'
+    qrAlt:'Payment QR',
+    accessKey:'Private order access key (keep it secret)',copyAccess:'Copy key',
+    lookupSecretPh:'Order access key',x402Label:'USDC · Base Sepolia testnet',
+    walletPay:'Base Sepolia testnet payment',
+    x402Pay:'Connect wallet and pay USDC (testnet)',x402Unavailable:'Wallet client is unavailable; refresh and try again',
+    x402Pending:'x402 settlement is pending. Check the order again shortly.',
+    x402PriceMissing:'This package has no configured USDC testnet price',
   }
 };
 let lang='zh', pkgId=null, payId=null, orderId=null, timer=null, lastOrder=null;
+let currentAccessSecret='';
 const pkgs=document.getElementById('pkgs');
 const pays=document.getElementById('pays');
 const out=document.getElementById('out');
@@ -865,16 +1202,24 @@ function pkgLabel(p){ return (lang==='en' && p.label_en) ? p.label_en : (p.label
 function payLabel(p){ return (lang==='en' && p.label_en) ? p.label_en : (p.label||p.id); }
 function payHint(p){ return (lang==='en' && p.hint_en) ? p.hint_en : (p.hint||''); }
 function renderChoices(){
+  const isX402=payId==='x402';
+  document.getElementById('labNote').style.display=isX402?'none':'block';
+  document.getElementById('note').style.display=isX402?'none':'block';
+  document.getElementById('steps').textContent=isX402?t('x402Steps'):t('steps');
+  document.getElementById('btnCreate').textContent=isX402?t('createX402'):t('create');
   pkgs.innerHTML=''; pays.innerHTML='';
   (CFG.packages||[]).forEach(p=>{
     const d=document.createElement('div'); d.className='pkg'+(pkgId===p.id?' on':'');
-    d.innerHTML='<b>'+esc(pkgLabel(p))+'</b><span>¥'+esc(p.price_cny)+' · '+esc(p.minutes)+' '+esc(t('minutesUnit'))+'</span>';
+    const price=payId==='x402' ? (p.price_usdc||t('x402PriceMissing')) : ('¥'+(p.price_cny||''));
+    d.innerHTML='<b>'+esc(pkgLabel(p))+'</b><span>'+esc(price)+' · '+esc(p.minutes)+' '+esc(t('minutesUnit'))+'</span>';
     d.onclick=()=>{ pkgId=p.id; renderChoices(); };
     pkgs.appendChild(d);
   });
-  (CFG.pay_methods||[]).forEach(p=>{
+  const methods=(CFG.pay_methods||[]).slice();
+  if(CFG.x402_enabled) methods.push({id:'x402',label:t('x402Label'),label_en:t('x402Label')});
+  methods.forEach(p=>{
     const d=document.createElement('div'); d.className='pay'+(payId===p.id?' on':'');
-    d.innerHTML='<b>'+esc(payLabel(p))+'</b><span>'+esc(t('personalQr'))+'</span>';
+    d.innerHTML='<b>'+esc(payLabel(p))+'</b><span>'+esc(p.id==='x402'?t('walletPay'):t('personalQr'))+'</span>';
     d.onclick=()=>{ payId=p.id; renderChoices(); };
     pays.appendChild(d);
   });
@@ -908,67 +1253,141 @@ function applyStatic(){
   document.getElementById('labLookup').textContent = t('lookup');
   document.getElementById('lookup').placeholder = t('lookupPh');
   document.getElementById('btnLookup').textContent = t('lookupBtn');
+  document.getElementById('accessLabel').textContent = t('accessKey')+': ';
+  document.getElementById('copyAccess').textContent = t('copyAccess');
+  document.getElementById('lookupSecret').placeholder = t('lookupSecretPh');
+  document.getElementById('btnX402').textContent = t('x402Pay');
   document.getElementById('qrImg').alt = t('qrAlt');
   renderChoices();
   if(lastOrder) renderOrder(lastOrder);
+  else renderChoices();
 }
 function setLang(l){ lang=(l==='en')?'en':'zh'; try{ localStorage.setItem('voice_portal_lang', lang); }catch(e){} applyStatic(); }
+function accessStorageKey(id){ return 'voice_order_access_'+String(id||''); }
+function accessFor(id){
+  if(id===orderId && currentAccessSecret) return currentAccessSecret;
+  try{
+    const stored=sessionStorage.getItem(accessStorageKey(id));
+    if(stored) return stored;
+  }catch(e){}
+  return document.getElementById('lookupSecret').value.trim();
+}
+function rememberAccess(id, secret){
+  if(!id||!secret) return;
+  currentAccessSecret=secret;
+  try{ sessionStorage.setItem(accessStorageKey(id),secret); }catch(e){}
+  document.getElementById('lookup').value=id;
+  document.getElementById('lookupSecret').value=secret;
+}
+function showCode(code, minutes){
+  show(codeBlock(code, minutes), true); bindCopy();
+  if(timer){ clearInterval(timer); timer=null; }
+}
 function renderOrder(o){
   if(!o) return;
   lastOrder=o; orderId=o.id;
   document.getElementById('oid').textContent=o.id;
+  document.getElementById('labOid').textContent=o.pay_method==='x402'?t('x402OidLab'):t('oidLab');
+  const secret=accessFor(o.id);
+  currentAccessSecret=secret;
+  document.getElementById('accessRow').style.display=secret?'block':'none';
+  document.getElementById('accessValue').textContent=secret;
   const m=(CFG.pay_methods||[]).find(x=>x.id===o.pay_method);
-  if(m){
+  const isX402=o.pay_method==='x402';
+  document.getElementById('qrImg').style.display=(!isX402&&m)?'block':'none';
+  document.getElementById('qrHint').style.display=(!isX402&&m)?'block':'none';
+  document.getElementById('btnPaid').style.display=isX402?'none':'block';
+  document.getElementById('btnX402').style.display=isX402?'block':'none';
+  if(m&&!isX402){
     document.getElementById('qrImg').src=BASE+'assets/'+encodeURIComponent(m.qr)+'?t='+Date.now();
     document.getElementById('qrHint').textContent=payHint(m);
   }
   document.getElementById('payPanel').classList.add('show');
-  if(o.status==='approved' && o.code){
-    show(codeBlock(o.code, o.minutes), true); bindCopy();
-    if(timer){ clearInterval(timer); timer=null; }
+  if(o.status==='approved'||o.status==='fulfilled'){
+    show(esc(orderDiag(o)||t('confirmed'))+'<div class="hint">'+esc(t('pendingPoll'))+'</div>', null);
+    if(secret) fetchOrderCode(o.id,secret).catch(e=>show(esc(String(e)),false));
+  }else if(o.status==='settling'||o.status==='settled'){
+    show(esc(orderDiag(o)||t('x402Pending')), null);
+    startPoll();
   }else if(o.status==='awaiting_review'){
     show(esc(orderDiag(o)||t('awaiting'))+'<div class="hint">'+esc(t('orderLab')+o.id)+esc(t('pendingPoll'))+'</div>', null);
   }else if(o.status==='rejected'){
     show(esc(orderDiag(o)||t('rejected')), false);
     if(timer){ clearInterval(timer); timer=null; }
   }else{
-    show(esc(orderDiag(o)||t('payScan')), null);
+    show(esc(isX402&&o.status==='created'?t('x402Pay'):(orderDiag(o)||t('payScan'))), null);
   }
 }
-async function api(path, body){
-  const opt=body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{};
+async function api(path, body, accessSecret){
+  const headers={};
+  if(body) headers['Content-Type']='application/json';
+  if(accessSecret) headers['X-Order-Access']=accessSecret;
+  const opt=body?{method:'POST',headers,body:JSON.stringify(body)}:{headers};
   const r=await fetch(BASE+path.replace(/^\//,''), opt);
-  return r.json();
+  return {response:r, data:await r.json()};
+}
+async function fetchOrderCode(id,secret){
+  const result=await api('api/order/code?id='+encodeURIComponent(id),null,secret);
+  if(result.data.ok) showCode(result.data.code,result.data.order.minutes);
 }
 document.getElementById('btnCreate').onclick=async()=>{
   if(!pkgId||!payId){ show(esc(t('needPick')), false); return; }
   const j=await api('api/order/create',{package_id:pkgId,pay_method:payId,note:document.getElementById('note').value||''});
-  if(!j.ok){ show(esc(errText(j)), false); return; }
-  renderOrder(j.order);
+  if(!j.data.ok){ show(esc(errText(j.data)), false); return; }
+  rememberAccess(j.data.order.id,j.data.access_secret);
+  renderOrder(j.data.order);
+  if(payId==='x402') show(esc(orderDiag(j.data.order)||t('x402Pay')),null);
 };
 document.getElementById('btnPaid').onclick=async()=>{
   if(!orderId) return;
-  const j=await api('api/order/paid',{order_id:orderId});
-  if(!j.ok){ show(esc(errText(j)), false); return; }
-  renderOrder(j.order); startPoll();
+  const j=await api('api/order/paid',{order_id:orderId},accessFor(orderId));
+  if(!j.data.ok){ show(esc(errText(j.data)), false); return; }
+  renderOrder(j.data.order); startPoll();
 };
 async function poll(){
   if(!orderId) return;
-  const j=await api('api/order?id='+encodeURIComponent(orderId));
-  if(j.ok) renderOrder(j.order);
+  const j=await api('api/order?id='+encodeURIComponent(orderId),null,accessFor(orderId));
+  if(j.data.ok) renderOrder(j.data.order);
 }
+document.getElementById('btnX402').onclick=async()=>{
+  if(!orderId) return;
+  const secret=accessFor(orderId);
+  if(!window.SecureDMX402||typeof window.SecureDMX402.pay!=='function'){
+    show(esc(t('x402Unavailable')),false); return;
+  }
+  const pkg=(CFG.packages||[]).find(x=>x.id===lastOrder.package_id);
+  if(!pkg||!pkg.price_usdc){ show(esc(t('x402PriceMissing')),false); return; }
+  const button=document.getElementById('btnX402');
+  button.disabled=true;
+  show(esc(t('x402Pending')),null);
+  try{
+    const response=await window.SecureDMX402.pay({
+      url:BASE+'api/topup/orders/'+encodeURIComponent(orderId)+'/pay',
+      accessSecret:secret,
+      body:{},
+      maxAmount:'$2.00'
+    });
+    const data=await response.json();
+    if(!response.ok){ show(esc(errText(data)||t('x402Pending')),response.status<400?true:false); return; }
+    await poll();
+  }catch(e){ show(esc(String(e&&e.message||e)),false); }
+  finally{ button.disabled=false; }
+};
 document.getElementById('btnPoll').onclick=poll;
 document.getElementById('btnLookup').onclick=async()=>{
   orderId=(document.getElementById('lookup').value||'').trim().toUpperCase();
   if(!orderId){ show(esc(t('needOid')), false); return; }
   try{
-    const j=await api('api/order?id='+encodeURIComponent(orderId));
-    if(!j.ok){ show(esc((j.error||t('queryFail'))+' — '+errText(j)), false); return; }
-    renderOrder(j.order);
+    const secret=accessFor(orderId);
+    const j=await api('api/order?id='+encodeURIComponent(orderId),null,secret);
+    if(!j.data.ok){ show(esc((j.data.error||t('queryFail'))+' — '+errText(j.data)), false); return; }
+    currentAccessSecret=secret;
+    renderOrder(j.data.order);
     document.getElementById('payPanel').classList.add('show');
-    if(j.order && j.order.status==='awaiting_review') startPoll();
+    if(j.data.order && ['awaiting_review','settling','settled'].includes(j.data.order.status)) startPoll();
   }catch(e){ show(esc(t('queryErr')+e), false); }
 };
+document.getElementById('copyAccess').onclick=()=>copyText(currentAccessSecret);
 applyStatic();
 </script>
 </body></html>
@@ -995,7 +1414,7 @@ code{background:#f5f5f4;padding:2px 6px;border-radius:4px;word-break:break-all}
 label.chk{font-size:13px;display:inline-flex;align-items:center;gap:6px;cursor:pointer}
 </style></head><body>
 <h1>内测发码 · 审核台</h1>
-<p class="mut">核对微信/支付宝到账（金额 + 备注订单号）后点「确认发码」。离开时可开「自动发码」：用户点「我已付款」后延迟发码（个人码无到账回调，靠限购控风险；随时可关）。</p>
+<p class="mut">仅核对传统转账到账后人工确认发码；用户自报付款不会触发发码。x402 订单只能由 facilitator 结算成功后自动发码。</p>
 <label>管理员口令</label><br>
 <input id="tok" type="password" placeholder="VOICE_PORTAL_ADMIN_TOKEN" autocomplete="current-password">
 <div class="bar">
@@ -1009,12 +1428,12 @@ label.chk{font-size:13px;display:inline-flex;align-items:center;gap:6px;cursor:p
 <div class="card" style="margin-top:8px">
   <div class="stat">无人值守 · 自动发码</div>
   <div class="row" style="margin-top:8px">
-    <label class="chk"><input type="checkbox" id="autoAppr"> 开启自动发码</label>
-    <label class="mut">延迟 <input id="autoDelay" type="number" min="0" step="10" value="120" style="width:88px;padding:6px;border:1px solid #d6d3d1;border-radius:8px"> 秒</label>
-    <label class="mut">金额上限 ¥ <input id="autoMax" type="number" min="0" step="1" placeholder="不限" style="width:88px;padding:6px;border:1px solid #d6d3d1;border-radius:8px"></label>
-    <button type="button" id="saveAuto">保存自动规则</button>
+  <label class="chk"><input type="checkbox" id="autoAppr" disabled> 自动发码已移除</label>
+  <label class="mut">延迟 <input id="autoDelay" type="number" min="0" step="10" value="120" disabled style="width:88px;padding:6px;border:1px solid #d6d3d1;border-radius:8px"> 秒</label>
+  <label class="mut">金额上限 ¥ <input id="autoMax" type="number" min="0" step="1" placeholder="不限" disabled style="width:88px;padding:6px;border:1px solid #d6d3d1;border-radius:8px"></label>
+  <button type="button" id="saveAuto" disabled>自动发码不可用</button>
   </div>
-  <div class="msg mut" id="autoMsg">保存后立即生效，无需重启服务。</div>
+<div class="msg mut" id="autoMsg">用户的“我已付款”声明不会触发发码；传统转账需人工核验，x402 需结算成功。</div>
 </div>
 <div id="list"></div>
 <script>
@@ -1042,12 +1461,10 @@ function savePrefs(){
 }
 function paintAuto(a){
   if(!a) return;
-  autoApprEl.checked=!!a.enabled;
+  autoApprEl.checked=false;
   autoDelayEl.value=String(a.delay_sec!=null?a.delay_sec:120);
   autoMaxEl.value=(a.max_price_cny==null||a.max_price_cny==='')?'':String(a.max_price_cny);
-  autoMsgEl.textContent=a.enabled
-    ?('当前：已开启 · 延迟 '+a.delay_sec+' 秒'+(a.max_price_cny!=null?(' · 上限 ¥'+a.max_price_cny):' · 金额不限'))
-    :'当前：已关闭（仅人工确认发码）';
+  autoMsgEl.textContent='自动发码已移除；传统转账需人工核验，x402 需结算成功。';
 }
 function esc(s){ return String(s||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 function copyText(t){
@@ -1110,13 +1527,15 @@ async function load(){
       const d=document.createElement('div'); d.className='card';
       const paid=o.paid_at?('提交 '+relTime(o.paid_at)):'未点已付款';
       const by=o.approved_by?(' · 发码:'+o.approved_by):'';
+      const price=o.price_usdc?(esc(o.price_usdc)+' USDC'):('¥'+esc(o.price_cny));
       d.innerHTML='<div><b>'+esc(o.id)+'</b> · <span class="mut">'+esc(o.status)+'</span>'
-        +' · <b>¥'+esc(o.price_cny)+'</b> · '+esc(o.minutes)+' 分钟 · '+esc(o.pay_method)+esc(by)+'</div>'
+        +' · <b>'+price+'</b> · '+esc(o.minutes)+' 分钟 · '+esc(o.pay_method)+esc(by)+'</div>'
         +'<div class="mut">备注: '+esc(o.note||'-')+' · '+paid+'</div>'
         +'<div class="row">'
         +'<button type="button" data-a="copy">复制订单号</button>'
         +(o.status==='awaiting_review'||o.status==='created'
-          ?('<button type="button" data-a="ok">确认发码</button><button type="button" class="sec" data-a="no">拒绝</button>')
+          ?((o.pay_method==='x402'?'':'<button type="button" data-a="ok">确认发码</button>')
+            +'<button type="button" class="sec" data-a="no">拒绝</button>')
           :'')
         +'</div>'
         +'<div class="msg" data-msg></div>';
@@ -1205,12 +1624,19 @@ class Handler(BaseHTTPRequestHandler):
             return _normalize_ip(xff)
         return _normalize_ip(self.client_address[0] if self.client_address else "?")
 
-    def _json(self, obj: dict[str, Any], code: int = 200) -> None:
+    def _json(
+        self,
+        obj: dict[str, Any],
+        code: int = 200,
+        headers: dict[str, str] | None = None,
+    ) -> None:
         raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(raw)))
         self.send_header("Cache-Control", "no-store")
+        for key, value in (headers or {}).items():
+            self.send_header(key, value)
         self.end_headers()
         self.wfile.write(raw)
 
@@ -1240,6 +1666,12 @@ class Handler(BaseHTTPRequestHandler):
                 base += "/"
             page = (
                 _PAGE.replace("__BASE__", json.dumps(base))
+                .replace(
+                    "__X402_SCRIPT__",
+                    f'<script src="{urllib.parse.quote(base, safe="/")}assets/voice_x402.js" defer></script>'
+                    if voice_x402.enabled()
+                    else "",
+                )
                 .replace("__CFG__", json.dumps({
                     "title": cfg.get("title") or "密信语音 · 内测充值",
                     "title_en": cfg.get("title_en") or "SecureDM Voice · Beta Top-Up",
@@ -1249,6 +1681,7 @@ class Handler(BaseHTTPRequestHandler):
                     "promo_html_en": cfg.get("promo_html_en") or _default_promo_html("en"),
                     "packages": cfg.get("packages") or [],
                     "pay_methods": cfg.get("pay_methods") or [],
+                    "x402_enabled": voice_x402.enabled(),
                     "auto_approve": get_auto_approve_settings(),
                 }, ensure_ascii=False))
             )
@@ -1260,6 +1693,22 @@ class Handler(BaseHTTPRequestHandler):
             return self._html(_ADMIN.replace("__BASE__", json.dumps(base)))
         if path.startswith("/assets/"):
             name = Path(path[len("/assets/") :]).name
+            if name == "voice_x402.js":
+                if not voice_x402.enabled():
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                fp = _HERE / "web_assets" / name
+                if not fp.is_file():
+                    return self._json({"ok": False, "error": "x402_client_asset_missing"}, 503)
+                data = fp.read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/javascript; charset=utf-8")
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "public, max-age=3600")
+                self.end_headers()
+                self.wfile.write(data)
+                return
             fp = ASSETS / name
             if not fp.is_file():
                 self.send_response(404)
@@ -1286,7 +1735,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"ok": False, "error": "rate_limited",
                                    "diagnosable": "查询过于频繁，请稍后再试"}, 429)
             oid = (q.get("id") or [""])[0].strip().upper()
-            return self._json(get_order(oid))
+            return self._json(get_order(oid, self.headers.get("X-Order-Access", "")))
+        if path == "/api/order/code":
+            if not _lookup_rate_ok(self._client_ip()):
+                return self._json({"ok": False, "error": "rate_limited",
+                                   "diagnosable": "查询过于频繁，请稍后再试"}, 429)
+            oid = (q.get("id") or [""])[0].strip().upper()
+            return self._json(get_order_code(oid, self.headers.get("X-Order-Access", "")))
         if path == "/api/admin/pending":
             tok = (q.get("token") or [""])[0]
             if not ADMIN_TOKEN or tok != ADMIN_TOKEN:
@@ -1318,7 +1773,20 @@ class Handler(BaseHTTPRequestHandler):
             code = 429 if (not r.get("ok") and r.get("error") == "order_ip_limited") else 200
             return self._json(r, code)
         if path == "/api/order/paid":
-            return self._json(mark_paid(str(body.get("order_id") or "").strip().upper()))
+            return self._json(
+                mark_paid(
+                    str(body.get("order_id") or "").strip().upper(),
+                    self.headers.get("X-Order-Access", ""),
+                )
+            )
+        x402_match = re.fullmatch(r"/api/topup/orders/([A-Z0-9]+)/pay", path)
+        if x402_match:
+            result, status, response_headers = x402_pay_order(
+                x402_match.group(1),
+                self.headers.get("X-Order-Access", ""),
+                self.headers.get("PAYMENT-SIGNATURE", ""),
+            )
+            return self._json(result, status, response_headers)
         if path == "/api/code/consume":
             # 密信兑码:发码站核销;若带 account 则同时写入发码站账本
             # (公网 ws_signal 与本站共用 VOICE_BILLING_PATH 时,语音门禁能立刻读到余额)
@@ -1377,8 +1845,8 @@ def main() -> None:
         f"auto_approve enabled={auto.get('enabled')} delay_sec={auto.get('delay_sec')} "
         f"max_price={auto.get('max_price_cny')}"
     )
-    th = threading.Thread(target=_auto_approve_loop, name="voice-portal-auto-approve", daemon=True)
-    th.start()
+    if _env_truthy("VOICE_X402_ENABLED"):
+        print(f"Base Sepolia x402 enabled={voice_x402.enabled()} network={voice_x402.NETWORK}")
     httpd = ThreadingHTTPServer((HOST, PORT), Handler)
     print(f"voice_code_portal http://{HOST}:{PORT}/  admin=/admin  assets={ASSETS}")
     try:

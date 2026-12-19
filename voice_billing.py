@@ -359,6 +359,52 @@ def mint_codes(
     return codes
 
 
+def mint_code_once(
+    minutes: int,
+    grant_ref: str,
+    *,
+    note: str = "",
+    days: int | None = None,
+) -> str:
+    """Mint or return the single redeem code associated with a stable grant reference."""
+    minutes = max(1, int(minutes))
+    grant_ref = str(grant_ref or "").strip()
+    if not grant_ref:
+        raise ValueError("grant_ref_required")
+    expires_at = None
+    if days is not None:
+        days_i = max(1, int(days))
+        expires_at = time.time() + days_i * 86400
+    with _LOCK:
+        data = _load()
+        for code, row in data["codes"].items():
+            if isinstance(row, dict) and row.get("grant_ref") == grant_ref:
+                return code
+        code = "VX-" + secrets.token_hex(4).upper() + "-" + secrets.token_hex(2).upper()
+        row = {
+            "seconds": minutes * 60,
+            "minutes": minutes,
+            "used": False,
+            "note": note,
+            "grant_ref": grant_ref,
+            "created_at": time.time(),
+        }
+        if expires_at is not None:
+            row["expires_at"] = expires_at
+            row["expires_days"] = int(days)  # type: ignore[arg-type]
+        data["codes"][code] = row
+        _save(data)
+        _audit(
+            "mint",
+            code_tag=_code_tag(code),
+            minutes=minutes,
+            note=note,
+            grant_ref=grant_ref,
+            expires_at=expires_at,
+        )
+        return code
+
+
 def _take_code(data: dict[str, Any], code: str, *, used_by: str) -> tuple[bool, dict[str, Any]]:
     """从账本核销一枚码(标记 used),返回 seconds。不入账到账户。"""
     entry = data.get("codes", {}).get(code)

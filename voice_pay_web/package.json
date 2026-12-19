@@ -1,0 +1,15 @@
+{
+  "name": "securedm-voice-x402-client",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "esbuild src/x402.js --bundle --minify --format=iife --global-name=SecureDMX402 --outfile=../web_assets/voice_x402.js"
+  },
+  "dependencies": {
+    "@x402/evm": "^2.0.0",
+    "@x402/fetch": "^2.0.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0"
+  }
+}

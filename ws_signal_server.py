@@ -25,8 +25,9 @@
   data.type=video-clear  → 强制清槽并广播(群主收回画面)
 
 群语音计费(room 前缀 voice-;私信/inbox/call 免费):
-  join 可带 account=密信 user_id;不足额度 → error voice_quota_exhausted
-  在频每 VOICE_BILLING_TICK_SEC 秒扣人·秒(见 voice_billing.py)
+  仅在成员身份/签名校验通过后，以签名 user_id 作为计费账户；忽略客户端 account 字段
+  每 VOICE_BILLING_TICK_SEC 秒扣人·秒，并在断线/换房时结算尾段(见 voice_billing.py)
+  额度耗尽宽限期不计费；不足额度 → error voice_quota_exhausted
   剩余 < VOICE_QUOTA_WARN_SEC(默认 600) 时 voice_plan.warn=low
   耗尽先 voice_quota_grace(听得见、不可说) VOICE_QUOTA_GRACE_SEC(默认 300=5 分钟) 再踢
   宽限/低余额提醒只发给该连接,不广播给同群其他人
@@ -252,6 +253,18 @@ def _meta_parts(meta: tuple) -> tuple[str, str, str]:
     return str(meta[0]), str(meta[1]), ""
 
 
+def _finalize_voice_billing(ws: ServerConnection) -> None:
+    meta = _CONN_META.get(ws)
+    last = _VOICE_BILL_AT.pop(ws, None)
+    if not meta or last is None or ws in _VOICE_GRACE_UNTIL or not vb.billing_enabled():
+        return
+    room, _peer, account = _meta_parts(meta)
+    if not _is_voice_room(room) or not account:
+        return
+    elapsed = max(1, int(time.monotonic() - last))
+    vb.consume(account, elapsed, room=room)
+
+
 async def _broadcast(room: str, msg: dict, exclude: ServerConnection | None = None) -> None:
     peers = _ROOMS.get(room, {})
     text = json.dumps(msg, ensure_ascii=False)
@@ -429,6 +442,16 @@ async def _handle_video_control(
 
 
 async def _kick_voice_quota(ws: ServerConnection, room: str, peer: str, snap: dict) -> None:
+    _finalize_voice_billing(ws)
+    peers = _ROOMS.get(room, {})
+    was_present = peers.get(peer) is ws
+    if was_present:
+        del peers[peer]
+    _CONN_META.pop(ws, None)
+    _VOICE_BILL_AT.pop(ws, None)
+    _VOICE_GRACE_UNTIL.pop(ws, None)
+    if was_present:
+        await _on_peer_left_room(room, peer)
     try:
         await ws.send(json.dumps({
             "type": "error",
@@ -443,13 +466,6 @@ async def _kick_voice_quota(ws: ServerConnection, room: str, peer: str, snap: di
         }, ensure_ascii=False))
     except Exception:  # noqa: BLE001
         pass
-    peers = _ROOMS.get(room, {})
-    if peers.get(peer) is ws:
-        del peers[peer]
-        await _on_peer_left_room(room, peer)
-    _CONN_META.pop(ws, None)
-    _VOICE_BILL_AT.pop(ws, None)
-    _VOICE_GRACE_UNTIL.pop(ws, None)
     try:
         await ws.close(code=4002)
     except Exception:  # noqa: BLE001
@@ -462,6 +478,7 @@ async def _enter_voice_quota_grace(
     """耗尽后先听得见宽限,再踢;给兑换码入口时间。"""
     until = now + float(_QUOTA_GRACE_SEC)
     _VOICE_GRACE_UNTIL[ws] = until
+    _VOICE_BILL_AT.pop(ws, None)
     left = max(1, int(until - now))
     try:
         await ws.send(json.dumps({
@@ -549,7 +566,7 @@ async def _billing_tick_loop() -> None:
             last = _VOICE_BILL_AT.get(ws, now)
             elapsed = max(1, int(now - last))
             _VOICE_BILL_AT[ws] = now
-            ok, snap = vb.consume(account, min(elapsed, _BILLING_TICK * 2), room=room)
+            ok, snap = vb.consume(account, elapsed, room=room)
             try:
                 await ws.send(json.dumps({
                     "type": "voice_plan",
@@ -604,36 +621,52 @@ async def _handle(ws: ServerConnection) -> None:
                         }, ensure_ascii=False))
                         await ws.close(code=4003)
                         return
+                    # The verified member identity, not the client-supplied account,
+                    # is the sole voice-billing principal.
+                    account = str(msg.get("user_id", "") or "")[:64]
                 # 群语音频道:套餐门禁(私信 inbox/call 不扣费)
                 plan_snap = None
-                if _is_voice_room(new_room):
-                    ok, plan_snap = vb.can_join(account)
-                    if not ok:
-                        await ws.send(json.dumps({
-                            "type": "error",
-                            "error": "voice_quota_exhausted",
-                            "room": new_room,
-                            "plan": plan_snap,
-                            "diagnosable": "加密语音通信时长不足。私信与文字群仍可用；可兑换/充值（充值时长早期可用至年底）。",
-                        }, ensure_ascii=False))
-                        continue
                 # 换群先退出旧群(同一条 WS 同时只能在一个信令群)。
                 # 旧逻辑只写入新群、不摘旧群 → 语音频道名单会串台/挂尸。
                 prev = _CONN_META.get(ws)
                 if prev:
                     old_room, old_peer, _old_acc = _meta_parts(prev)
-                    if old_room != new_room or old_peer != peer:
+                    if old_room != new_room or old_peer != peer or _old_acc != account:
+                        _finalize_voice_billing(ws)
                         old_peers = _ROOMS.get(old_room, {})
+                        was_present = old_peers.get(old_peer) is ws
                         if old_peers.get(old_peer) is ws:
                             del old_peers[old_peer]
-                            await _on_peer_left_room(old_room, old_peer)
                         _CONN_META.pop(ws, None)
-                        _VOICE_BILL_AT.pop(ws, None)
                         _VOICE_GRACE_UNTIL.pop(ws, None)
+                        room = ""
+                        peer = ""
+                        if was_present:
+                            await _on_peer_left_room(old_room, old_peer)
+                    else:
+                        _finalize_voice_billing(ws)
+                if _is_voice_room(new_room):
+                    ok, plan_snap = vb.can_join(account)
+                    if not ok:
+                        if prev and _CONN_META.get(ws):
+                            await _kick_voice_quota(ws, new_room, peer, plan_snap)
+                        else:
+                            await ws.send(json.dumps({
+                                "type": "error",
+                                "error": "voice_quota_exhausted",
+                                "room": new_room,
+                                "plan": plan_snap,
+                                "diagnosable": "加密语音通信时长不足。私信与文字群仍可用；可兑换/充值（充值时长早期可用至年底）。",
+                            }, ensure_ascii=False))
+                        continue
                 # 同 room+peer 的旧连接踢掉(防重连叠加)
                 _ROOMS.setdefault(new_room, {})
                 old = _ROOMS[new_room].get(peer)
                 if old is not None and old is not ws:
+                    _finalize_voice_billing(old)
+                    _CONN_META.pop(old, None)
+                    _VOICE_BILL_AT.pop(old, None)
+                    _VOICE_GRACE_UNTIL.pop(old, None)
                     try:
                         await old.close(code=4000)
                     except Exception:  # noqa: BLE001
@@ -648,6 +681,10 @@ async def _handle(ws: ServerConnection) -> None:
                             continue
                         _r, _p, acc = _meta_parts(meta)
                         if acc and acc == account:
+                            _finalize_voice_billing(conn)
+                            _CONN_META.pop(conn, None)
+                            _VOICE_BILL_AT.pop(conn, None)
+                            _VOICE_GRACE_UNTIL.pop(conn, None)
                             try:
                                 await conn.close(code=4000)
                             except Exception:  # noqa: BLE001
@@ -655,9 +692,6 @@ async def _handle(ws: ServerConnection) -> None:
                             if _ROOMS.get(new_room, {}).get(pid) is conn:
                                 del _ROOMS[new_room][pid]
                                 await _on_peer_left_room(new_room, pid)
-                            _CONN_META.pop(conn, None)
-                            _VOICE_BILL_AT.pop(conn, None)
-                            _VOICE_GRACE_UNTIL.pop(conn, None)
                 _ROOMS[new_room][peer] = ws
                 _CONN_META[ws] = (new_room, peer, account)
                 ratelimit.acquire(ws)
@@ -713,8 +747,8 @@ async def _handle(ws: ServerConnection) -> None:
     finally:
         ratelimit.release(ws)
         # 连接断开:从群移除并通知其他人
+        _finalize_voice_billing(ws)
         meta = _CONN_META.pop(ws, None)
-        _VOICE_BILL_AT.pop(ws, None)
         _VOICE_GRACE_UNTIL.pop(ws, None)
         if meta:
             room, peer, _acc = _meta_parts(meta)
