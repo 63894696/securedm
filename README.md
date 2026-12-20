@@ -19,7 +19,7 @@ SecureDM 是**独立项目**：可以单独部署、单独分发，也可以被�
 | 群聊中继 | `chatroom_relay.py`、`chatroom_client.py` | WebSocket 房间定序 + 成员/历史 |
 | 语音信令 | `ws_signal_server.py` | 群语音频道的信令与计时 |
 | 群语音账本 | `voice_billing.py` | 赠送额度 / 预付时长的本地账本 |
-| 发码站（内测充值） | `voice_code_portal.py`、`voice_x402.py` | 私人订单访问密钥；传统转账人工确认；可选 Base Sepolia x402 exact 结算后幂等发码 |
+| 发码站（测试网充值） | `voice_code_portal.py`、`voice_x402.py` | 新订单仅 Base Sepolia x402 exact 结算后幂等发码；旧微信/支付宝下单入口已关闭 |
 | 加联系人 / 身份轮换 | `simplex_auto_accept.py`、`simplex_rotation.py` | 邀请链接经审批闸后自动接受；换假名 / 重建连接切断可链接性 |
 | 协作编排 | `securedm_collab_bus.py`、`securedm_lead_loop.py`、`securedm_local_collab.py`、`securedm_seat_presets.py`、`packs/` | 席位、@ 派活、Pack 规则、产物验收 |
 | 群聊 E2E | `securedm_groupchat_e2e.py`（协议参考）、`securedm_web.py`（Web 端内嵌实现） | suite=2：X25519 + HKDF 房间钥分发，AES-256-GCM 加密（浏览器 WebCrypto + 纯 JS X25519，与 Python 逐字节互通）。Web/客户端与 agent/席位短连接均已接入 |
@@ -72,7 +72,7 @@ cargo run
 | `VOICE_X402_ENABLED` | `0` | 显式启用 Base Sepolia 测试网付款；代码不支持主网 |
 | `VOICE_X402_PAY_TO` | — | Base Sepolia 收款 EVM 地址；仅使用测试 USDC |
 | `VOICE_X402_FACILITATOR_URL` | `https://x402.org/facilitator` | 测试网 facilitator；生产环境不得沿用 |
-| `VOICE_X402_PUBLIC_ORIGIN` | `https://dm.babelspan.com` | x402 challenge 中的公开资源 origin |
+| `VOICE_X402_PUBLIC_ORIGIN` | `https://www.babelspan.com` | 充值页的公开 origin；与实际支付 API 地址保持一致 |
 | `VOICE_X402_PAYER_ORDER_MAX` | `5` | 同一 payer 的 24 小时 x402 订单上限 |
 | `WS_SIGNAL_PORT` / `WS_SIGNAL_PUBLIC_HOST` | `18810` / — | 语音信令端口与对外地址 |
 | `CHATROOM_PORT` / `CHATROOM_PUBLIC_HOST` | `18811` / — | 群聊中继端口与对外地址 |
@@ -86,7 +86,7 @@ cargo run
 
 ### 发码站与 x402 测试网
 
-默认不开放 x402。只在隔离的 Base Sepolia 测试环境配置 `VOICE_X402_ENABLED=1` 和测试网收款地址后，充值页才加载浏览器钱包客户端；页面使用官方 x402 TypeScript/Python SDK 和测试 facilitator。默认套餐测试标价为 `$0.15 / $0.45 / $1.40 USDC`，可在 `VOICE_PORTAL_CFG` 指向的配置文件中调整。
+默认不开放任何新充值。充值页不再展示微信/支付宝；旧支付方式的 API 下单也会拒绝。只在隔离的 Base Sepolia 测试环境配置 `VOICE_X402_ENABLED=1` 和测试网收款地址后，页面才显示 x402 钱包付款；页面使用官方 x402 TypeScript/Python SDK 和测试 facilitator。默认套餐测试标价为 `$0.15 / $0.45 / $1.40 USDC`，可在 `VOICE_PORTAL_CFG` 指向的配置文件中调整。历史订单仍保留管理员人工收尾能力。
 
 用户的钱包只在本机签署 EIP-712/EIP-3009 授权，不向 SecureDM 提供助记词或私钥。兑换码在 facilitator 结算回执核验后发放；订单号不是领取凭证，查询和领取还需要独立的订单访问密钥。访问密钥只在创建时返回，页面临时保存在当前标签页会话并允许复制备份。`/api/order/paid` 仅提交用户声明，不会触发发码；旧自动发码设置已停用。
 

@@ -1,10 +1,9 @@
-"""voice_code_portal.py — 内测发码站(个人微信/支付宝收款码)
+"""voice_code_portal.py — SecureDM voice top-up portal (Base Sepolia x402 only)
 
-正确流程(个人码无支付回调):
-  1) 选套餐/支付方式 → 创建订单 + 出示收款码
-  2) 用户点「我已付款」→ 订单进入「待确认」
-  3) 传统转账由管理员核对到账后人工发码；x402 只在 facilitator 结算成功后发码
-  4) 订单号只作公开标识；查询和领码还需要独立的订单访问密钥
+正确流程:
+  1) 选择套餐并通过 x402 在 Base Sepolia 测试网付款
+  2) facilitator 结算成功后幂等发放兑换码
+  3) 订单号只作公开标识；查询和领码还需要独立的订单访问密钥
 
 环境:
   VOICE_PORTAL_HOST / VOICE_PORTAL_PORT   默认 127.0.0.1:18821
@@ -111,34 +110,31 @@ def _default_promo_html(lang: str = "zh") -> str:
 
 
 def _default_warning(lang: str = "zh", *, auto: bool = False) -> str:
+    enabled = voice_x402.enabled()
     if lang == "en":
-        if auto:
+        if enabled:
             return (
-                "Payment: scan the personal WeChat/Alipay QR code, put the order ID in the payment note, "
-                "then tap “I’ve paid”. Auto-issue is on — after a short delay this page shows your redeem "
-                "code (you can also look it up by order ID)."
+                "Testnet only: payments use USDC on Base Sepolia. Do not send real funds; "
+                "Base mainnet payments are not supported."
             )
         return (
-            "Payment: scan the personal WeChat/Alipay QR code, put the order ID in the payment note, "
-            "then tap “I’ve paid”. After an admin confirms the transfer, this page shows your redeem "
-            "code. Order lookup also requires the private access key."
+            "Top-ups are temporarily unavailable. The old payment methods are retired; "
+            "x402 Base Sepolia testnet payments are not enabled yet. Do not transfer funds."
         )
-    if auto:
+    if enabled:
         return (
-            "付款说明：个人微信/支付宝收款码扫码时请在备注填写订单号，然后点「我已付款」。"
-            "当前已开启自动发码：短时等待后本页会显示兑换码（也可凭订单号查询）。"
+            "仅支持 Base Sepolia 测试网 USDC。请勿转入真实资金；当前不支持 Base 主网付款。"
         )
     return (
-        "付款说明：个人微信/支付宝收款码扫码时请在备注填写订单号，然后点「我已付款」。"
-        "管理员核对到账并确认后，本页显示兑换码；查询需要订单号和订单访问密钥。"
+        "充值暂未开放：原支付方式已停用，x402 Base Sepolia 测试网尚未启用。请勿转账。"
     )
 
 
 def _default_cfg() -> dict[str, Any]:
     auto_on = False
     return {
-        "title": "密信语音 · 内测充值",
-        "title_en": "SecureDM Voice · Beta Top-Up",
+        "title": "密信语音 · x402 测试网充值",
+        "title_en": "SecureDM Voice · x402 Testnet Top-Up",
         "warning": _default_warning("zh", auto=auto_on),
         "warning_en": _default_warning("en", auto=auto_on),
         "promo_html": _default_promo_html("zh"),
@@ -155,24 +151,7 @@ def _default_cfg() -> dict[str, Any]:
             {"id": "p120", "label": "2 小时", "label_en": "2 hours", "minutes": 120, "price_cny": 3, "price_usdc": "$0.45"},
             {"id": "p600", "label": "10 小时", "label_en": "10 hours", "minutes": 600, "price_cny": 10, "price_usdc": "$1.40"},
         ],
-        "pay_methods": [
-            {
-                "id": "wechat",
-                "label": "微信支付",
-                "label_en": "WeChat Pay",
-                "qr": "wechat_qr.png",
-                "hint": "微信扫一扫；付款备注请填下方订单号",
-                "hint_en": "Scan with WeChat; put the order ID in the payment note",
-            },
-            {
-                "id": "alipay",
-                "label": "支付宝",
-                "label_en": "Alipay",
-                "qr": "alipay_qr.png",
-                "hint": "支付宝扫一扫；付款备注请填下方订单号",
-                "hint_en": "Scan with Alipay; put the order ID in the payment note",
-            },
-        ],
+        "pay_methods": [],
     }
 
 
@@ -185,7 +164,8 @@ def load_cfg() -> dict[str, Any]:
         readme = ASSETS / "README.txt"
         if not readme.exists():
             readme.write_text(
-                "收款码图片:\n  wechat_qr.png\n  alipay_qr.png\n",
+                "新充值只支持 Base Sepolia 测试网 x402。\n"
+                "配置 VOICE_X402_ENABLED=1 和 VOICE_X402_PAY_TO 后才能开放测试网付款。\n",
                 encoding="utf-8",
             )
         return cfg
@@ -417,7 +397,7 @@ def _x402_gateway() -> Any:
 def _x402_resource_url(order_id: str) -> str:
     origin = (
         os.environ.get("VOICE_X402_PUBLIC_ORIGIN", "").strip()
-        or "https://dm.babelspan.com"
+        or "https://www.babelspan.com"
     ).rstrip("/")
     base = os.environ.get("VOICE_PORTAL_PUBLIC_BASE", "/").strip() or "/"
     if not base.startswith("/"):
@@ -525,17 +505,14 @@ def create_order(
     pkg = _pkg(cfg, package_id)
     if not pkg:
         return {"ok": False, "error": "bad_package", "diagnosable": "未知套餐"}
-    if pay_method == "x402" and not voice_x402.enabled():
+    if pay_method != "x402":
+        return {
+            "ok": False,
+            "error": "legacy_payment_disabled",
+            "diagnosable": "旧支付方式已停用；新充值仅支持 Base Sepolia x402 测试网。",
+        }
+    if not voice_x402.enabled():
         return {"ok": False, "error": "x402_disabled", "diagnosable": "Base Sepolia x402 未启用"}
-    methods = {
-        str(m.get("id"))
-        for m in (cfg.get("pay_methods") or [])
-        if isinstance(m, dict) and str(m.get("id")) != "x402"
-    }
-    if voice_x402.enabled():
-        methods.add("x402")
-    if pay_method not in methods:
-        return {"ok": False, "error": "bad_pay", "diagnosable": "未知支付方式"}
     price_usdc = pkg.get("price_usdc") if pay_method == "x402" else None
     if pay_method == "x402" and not _valid_usdc_price(price_usdc):
         return {"ok": False, "error": "bad_x402_price", "diagnosable": "该套餐缺少有效的 USDC 测试网价格"}
@@ -1085,6 +1062,7 @@ button:disabled{opacity:.5;cursor:not-allowed}
   <div class="row" id="pkgs"></div>
   <div id="labPay" style="font-size:13px;font-weight:600"></div>
   <div class="row" id="pays"></div>
+  <div class="warn" id="paymentUnavailable" style="display:none"></div>
   <label id="labNote"></label>
   <input id="note" maxlength="64">
   <button type="button" id="btnCreate" class="sec"></button>
@@ -1115,15 +1093,16 @@ const UI={
   zh:{
     download:'打开密信网页入口', downloadHint:' · 浏览器即用，无需安装包',
     openPc:'电脑端打开', openPad:'平板端打开',
-    steps:'①选套餐与支付方式 ②完成支付 ③结算成功后领取语音兑换码',
-    x402Steps:'①选择 USDC 套餐 ②连接钱包并在 Base Sepolia 测试网签名 ③结算成功后领取语音兑换码',
-    packages:'套餐', pay:'支付方式', note:'付款备注 / 昵称（可选）', notePh:'方便人工对账',
-    create:'生成订单并显示收款码', createX402:'创建订单并连接钱包', oidLab:'订单号（付款备注请填这个）',
+    steps:'①选择套餐 ②连接钱包并在 Base Sepolia 测试网付款 ③结算成功后领取语音兑换码',
+    x402Steps:'①选择 USDC 套餐 ②连接钱包并在 Base Sepolia 测试网付款 ③结算成功后领取语音兑换码',
+    unavailable:'充值暂未开放。原支付方式已停用；请勿转账。', packages:'套餐', pay:'x402 钱包支付',
+    note:'', notePh:'',
+    create:'创建订单并连接钱包', createX402:'创建订单并连接钱包', oidLab:'订单号',
     x402OidLab:'订单号（访问状态还需要下方私密密钥）',
     paid:'我已付款（提交待确认）', poll:'查询发码状态',
     lookup:'已有订单？直接查询：', lookupPh:'订单号 VOxxxxxxxxxxxxxxxx', lookupBtn:'查询',
-    personalQr:'个人收款码', minutesUnit:'分钟',
-    needPick:'请先选择套餐和支付方式', needOid:'请输入订单号',
+    personalQr:'已停用', minutesUnit:'分钟',
+    needPick:'请先选择套餐', needOid:'请输入订单号',
     confirmed:'已确认到账', copyCode:'复制兑换码', copied:'已复制',
     pasteHint:'粘贴到密信语音频道兑换 · ', minUnit:' 分钟',
     pendingPoll:' · 本页约每 4 秒自动查询', orderLab:'订单 ',
@@ -1134,19 +1113,22 @@ const UI={
     walletPay:'Base Sepolia 测试网付款',
     x402Pay:'连接钱包并支付 USDC（测试网）',x402Unavailable:'x402 钱包脚本未加载，请刷新后重试',
     x402Pending:'x402 正在结算，请稍后查询',x402PriceMissing:'套餐未配置 USDC 测试网价格',
+    legacyClosed:'该历史订单使用的支付方式已停用，请勿付款。请联系支持处理。',
+    legacyPending:'这是旧支付方式的历史订单，请勿再次付款；已付款订单将由管理员收尾。',
   },
   en:{
     download:'Open SecureDM web entry', downloadHint:' · Browser only — no install package',
     openPc:'Open on PC', openPad:'Open on tablet',
-    steps:'1) Choose a package and payment method  2) Complete payment  3) Redeem voice credit after settlement',
-    x402Steps:'1) Choose a USDC package  2) Connect a wallet and sign on Base Sepolia testnet  3) Redeem voice credit after settlement',
-    packages:'Packages', pay:'Payment method', note:'Payment note / nickname (optional)', notePh:'Helps manual reconciliation',
-    create:'Create order & show QR code', createX402:'Create order and connect wallet', oidLab:'Order ID (put this in the payment note)',
+    steps:'1) Choose a package  2) Connect a wallet and pay on Base Sepolia testnet  3) Redeem voice credit after settlement',
+    x402Steps:'1) Choose a USDC package  2) Connect a wallet and pay on Base Sepolia testnet  3) Redeem voice credit after settlement',
+    unavailable:'Top-ups are temporarily unavailable. The old payment methods are retired; do not transfer funds.',
+    packages:'Packages', pay:'x402 wallet payment', note:'', notePh:'',
+    create:'Create order and connect wallet', createX402:'Create order and connect wallet', oidLab:'Order ID',
     x402OidLab:'Order ID (private access key below is also required)',
     paid:'I’ve paid (submit for review)', poll:'Check code status',
     lookup:'Already have an order? Look up:', lookupPh:'Order ID VOxxxxxxxxxxxxxxxx', lookupBtn:'Look up',
-    personalQr:'Personal QR code', minutesUnit:'min',
-    needPick:'Please select a package and payment method first', needOid:'Enter an order ID',
+    personalQr:'Unavailable', minutesUnit:'min',
+    needPick:'Please select a package first', needOid:'Enter an order ID',
     confirmed:'Payment confirmed', copyCode:'Copy redeem code', copied:'Copied',
     pasteHint:'Paste into SecureDM voice channel · ', minUnit:' min',
     pendingPoll:' · This page refreshes about every 4s', orderLab:'Order ',
@@ -1158,9 +1140,11 @@ const UI={
     x402Pay:'Connect wallet and pay USDC (testnet)',x402Unavailable:'Wallet client is unavailable; refresh and try again',
     x402Pending:'x402 settlement is pending. Check the order again shortly.',
     x402PriceMissing:'This package has no configured USDC testnet price',
+    legacyClosed:'This historical order uses a retired payment method. Do not pay; contact support.',
+    legacyPending:'This is a historical order using a retired payment method. Do not pay again; paid orders will be reconciled by an administrator.',
   }
 };
-let lang='zh', pkgId=null, payId=null, orderId=null, timer=null, lastOrder=null;
+let lang='zh', pkgId=null, payId=CFG.x402_enabled?'x402':null, orderId=null, timer=null, lastOrder=null;
 let currentAccessSecret='';
 const pkgs=document.getElementById('pkgs');
 const pays=document.getElementById('pays');
@@ -1202,11 +1186,20 @@ function pkgLabel(p){ return (lang==='en' && p.label_en) ? p.label_en : (p.label
 function payLabel(p){ return (lang==='en' && p.label_en) ? p.label_en : (p.label||p.id); }
 function payHint(p){ return (lang==='en' && p.hint_en) ? p.hint_en : (p.hint||''); }
 function renderChoices(){
-  const isX402=payId==='x402';
-  document.getElementById('labNote').style.display=isX402?'none':'block';
-  document.getElementById('note').style.display=isX402?'none':'block';
-  document.getElementById('steps').textContent=isX402?t('x402Steps'):t('steps');
-  document.getElementById('btnCreate').textContent=isX402?t('createX402'):t('create');
+  const isX402=!!CFG.x402_enabled;
+  payId=isX402?'x402':null;
+  document.getElementById('labNote').style.display='none';
+  document.getElementById('note').style.display='none';
+  document.getElementById('steps').textContent=isX402?t('x402Steps'):t('unavailable');
+  const unavailable=document.getElementById('paymentUnavailable');
+  unavailable.textContent=t('unavailable');
+  unavailable.style.display=isX402?'none':'block';
+  document.getElementById('labPkg').style.display=isX402?'block':'none';
+  document.getElementById('pkgs').style.display=isX402?'flex':'none';
+  document.getElementById('labPay').style.display=isX402?'block':'none';
+  document.getElementById('pays').style.display=isX402?'flex':'none';
+  document.getElementById('btnCreate').textContent=t('createX402');
+  document.getElementById('btnCreate').disabled=!isX402;
   pkgs.innerHTML=''; pays.innerHTML='';
   (CFG.packages||[]).forEach(p=>{
     const d=document.createElement('div'); d.className='pkg'+(pkgId===p.id?' on':'');
@@ -1215,8 +1208,7 @@ function renderChoices(){
     d.onclick=()=>{ pkgId=p.id; renderChoices(); };
     pkgs.appendChild(d);
   });
-  const methods=(CFG.pay_methods||[]).slice();
-  if(CFG.x402_enabled) methods.push({id:'x402',label:t('x402Label'),label_en:t('x402Label')});
+  const methods=isX402?[{id:'x402',label:t('x402Label'),label_en:t('x402Label')}]:[];
   methods.forEach(p=>{
     const d=document.createElement('div'); d.className='pay'+(payId===p.id?' on':'');
     d.innerHTML='<b>'+esc(payLabel(p))+'</b><span>'+esc(p.id==='x402'?t('walletPay'):t('personalQr'))+'</span>';
@@ -1296,13 +1288,23 @@ function renderOrder(o){
   const isX402=o.pay_method==='x402';
   document.getElementById('qrImg').style.display=(!isX402&&m)?'block':'none';
   document.getElementById('qrHint').style.display=(!isX402&&m)?'block':'none';
-  document.getElementById('btnPaid').style.display=isX402?'none':'block';
+  document.getElementById('btnPaid').style.display='none';
   document.getElementById('btnX402').style.display=isX402?'block':'none';
   if(m&&!isX402){
     document.getElementById('qrImg').src=BASE+'assets/'+encodeURIComponent(m.qr)+'?t='+Date.now();
     document.getElementById('qrHint').textContent=payHint(m);
   }
   document.getElementById('payPanel').classList.add('show');
+  if(!isX402&&o.status==='created'){
+    show(esc(t('legacyClosed')),false);
+    if(timer){ clearInterval(timer); timer=null; }
+    return;
+  }
+  if(!isX402&&o.status==='awaiting_review'){
+    show(esc(t('legacyPending')),null);
+    startPoll();
+    return;
+  }
   if(o.status==='approved'||o.status==='fulfilled'){
     show(esc(orderDiag(o)||t('confirmed'))+'<div class="hint">'+esc(t('pendingPoll'))+'</div>', null);
     if(secret) fetchOrderCode(o.id,secret).catch(e=>show(esc(String(e)),false));
@@ -1414,7 +1416,7 @@ code{background:#f5f5f4;padding:2px 6px;border-radius:4px;word-break:break-all}
 label.chk{font-size:13px;display:inline-flex;align-items:center;gap:6px;cursor:pointer}
 </style></head><body>
 <h1>内测发码 · 审核台</h1>
-<p class="mut">仅核对传统转账到账后人工确认发码；用户自报付款不会触发发码。x402 订单只能由 facilitator 结算成功后自动发码。</p>
+<p class="mut">新订单只接受 Base Sepolia x402 测试网付款，facilitator 结算成功后自动发码。已停用微信/支付宝新收款；历史订单只用于管理员收尾。</p>
 <label>管理员口令</label><br>
 <input id="tok" type="password" placeholder="VOICE_PORTAL_ADMIN_TOKEN" autocomplete="current-password">
 <div class="bar">
@@ -1426,14 +1428,14 @@ label.chk{font-size:13px;display:inline-flex;align-items:center;gap:6px;cursor:p
   <span class="mut" id="synced">尚未刷新</span>
 </div>
 <div class="card" style="margin-top:8px">
-  <div class="stat">无人值守 · 自动发码</div>
+  <div class="stat">自动发码控制</div>
   <div class="row" style="margin-top:8px">
-  <label class="chk"><input type="checkbox" id="autoAppr" disabled> 自动发码已移除</label>
+  <label class="chk"><input type="checkbox" id="autoAppr" disabled> 传统订单自动发码已停用</label>
   <label class="mut">延迟 <input id="autoDelay" type="number" min="0" step="10" value="120" disabled style="width:88px;padding:6px;border:1px solid #d6d3d1;border-radius:8px"> 秒</label>
   <label class="mut">金额上限 ¥ <input id="autoMax" type="number" min="0" step="1" placeholder="不限" disabled style="width:88px;padding:6px;border:1px solid #d6d3d1;border-radius:8px"></label>
   <button type="button" id="saveAuto" disabled>自动发码不可用</button>
   </div>
-<div class="msg mut" id="autoMsg">用户的“我已付款”声明不会触发发码；传统转账需人工核验，x402 需结算成功。</div>
+<div class="msg mut" id="autoMsg">自动发码设置已停用。新 x402 订单以 facilitator 结算回执为准；历史订单由管理员人工核验。</div>
 </div>
 <div id="list"></div>
 <script>
@@ -1673,14 +1675,14 @@ class Handler(BaseHTTPRequestHandler):
                     else "",
                 )
                 .replace("__CFG__", json.dumps({
-                    "title": cfg.get("title") or "密信语音 · 内测充值",
-                    "title_en": cfg.get("title_en") or "SecureDM Voice · Beta Top-Up",
-                    "warning": cfg.get("warning") or _default_warning("zh"),
-                    "warning_en": cfg.get("warning_en") or _default_warning("en"),
+                    "title": "密信语音 · x402 测试网充值",
+                    "title_en": "SecureDM Voice · x402 Testnet Top-Up",
+                    "warning": _default_warning("zh"),
+                    "warning_en": _default_warning("en"),
                     "promo_html": cfg.get("promo_html") or _default_promo_html("zh"),
                     "promo_html_en": cfg.get("promo_html_en") or _default_promo_html("en"),
                     "packages": cfg.get("packages") or [],
-                    "pay_methods": cfg.get("pay_methods") or [],
+                    "pay_methods": [],
                     "x402_enabled": voice_x402.enabled(),
                     "auto_approve": get_auto_approve_settings(),
                 }, ensure_ascii=False))

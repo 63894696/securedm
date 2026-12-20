@@ -32,13 +32,38 @@ def _load_env(name: str, fname: str, env: dict):
     return mod
 
 
+def _seed_historical_order(vcp):
+    order_id = "VO" + "A" * 32
+    access_secret = vcp._new_order_access_secret()
+    data = vcp._load_orders()
+    data["orders"][order_id] = {
+        "id": order_id,
+        "status": "created",
+        "access_secret_hash": vcp._access_secret_hash(access_secret),
+        "package_id": "p1",
+        "minutes": 60,
+        "price_cny": 1,
+        "price_usdc": None,
+        "pay_method": "wechat",
+        "note": "",
+        "created_at": 1,
+        "paid_at": None,
+        "approved_at": None,
+        "code": None,
+        "expires_days": 30,
+        "client_ip": "?",
+    }
+    vcp._save_orders(data)
+    return order_id, access_secret
+
+
 def test_order_id_entropy_and_public_order_hides_client_ip():
     with tempfile.TemporaryDirectory() as td:
         cfgp = Path(td) / "portal.json"
         cfgp.write_text(json.dumps({
             "title": "t",
-            "packages": [{"id": "p1", "minutes": 60, "price_cny": 1}],
-            "pay_methods": [{"id": "wx"}],
+            "packages": [{"id": "p1", "minutes": 60, "price_usdc": "$0.01"}],
+            "pay_methods": [{"id": "wechat"}],
         }), encoding="utf-8")
         sys.modules.pop("voice_billing", None)
         vcp = _load_env("_vcp_privacy", "voice_code_portal.py", {
@@ -46,8 +71,10 @@ def test_order_id_entropy_and_public_order_hides_client_ip():
             "VOICE_PORTAL_ASSETS": td, "VOICE_BILLING_PATH": str(Path(td) / "billing.json"),
             "VOICE_BILLING_AUDIT": str(Path(td) / "audit.jsonl"),
             "VOICE_PORTAL_ADMIN_TOKEN": "", "VOICE_BILLING_ENABLED": "0",
+            "VOICE_X402_ENABLED": "1",
+            "VOICE_X402_PAY_TO": "0x0000000000000000000000000000000000000003",
         })
-        r = vcp.create_order("p1", "wx", "note-x", client_ip="1.2.3.4")
+        r = vcp.create_order("p1", "x402", "note-x", client_ip="1.2.3.4")
         assert r.get("ok"), r
         oid = r["order"]["id"]
         assert oid.startswith("VO") and len(oid) >= 30, oid
@@ -78,8 +105,7 @@ def test_paid_claim_cannot_issue_code_and_order_access_key_is_required():
             "VOICE_BILLING_AUDIT": str(Path(td) / "audit.jsonl"),
             "VOICE_PORTAL_ADMIN_TOKEN": "test-admin", "VOICE_BILLING_ENABLED": "0",
         })
-        created = vcp.create_order("p1", "wx")
-        oid, secret = created["order"]["id"], created["access_secret"]
+        oid, secret = _seed_historical_order(vcp)
         assert vcp.get_auto_approve_settings()["enabled"] is False
         assert vcp.mark_paid(oid, "")["error"] == "unauthorized"
         claimed = vcp.mark_paid(oid, secret)
@@ -135,7 +161,7 @@ def test_x402_settlement_fulfills_once_and_rejects_replay():
 
         def requirements(self, price, url, package_id):
             assert price == "$0.01"
-            assert "/api/topup/orders/" in url
+            assert url.startswith("https://www.babelspan.com/voice-pay/api/topup/orders/")
             return Requirement(), object()
 
         def challenge(self, requirements, resource, error=None):
@@ -164,6 +190,7 @@ def test_x402_settlement_fulfills_once_and_rejects_replay():
         vcp = _load_env("_vcp_x402", "voice_code_portal.py", {
             "VOICE_PORTAL_CFG": str(cfgp), "VOICE_PORTAL_ORDERS": str(Path(td) / "orders.json"),
             "VOICE_PORTAL_ASSETS": td, "VOICE_BILLING_PATH": str(Path(td) / "billing.json"),
+            "VOICE_PORTAL_PUBLIC_BASE": "/voice-pay/",
             "VOICE_BILLING_AUDIT": str(Path(td) / "audit.jsonl"),
             "VOICE_PORTAL_ADMIN_TOKEN": "test-admin", "VOICE_BILLING_ENABLED": "0",
             "VOICE_X402_ENABLED": "1",
@@ -278,12 +305,20 @@ def test_http_order_access_and_x402_payment_headers():
         })
         vcp._X402_GATEWAY = FakeGateway()
         legacy = vcp.create_order("p1", "wx")
+        assert legacy["error"] == "legacy_payment_disabled"
+        legacy = vcp.create_order("p1", "x402")
         x402 = vcp.create_order("p1", "x402")
         server = ThreadingHTTPServer(("127.0.0.1", 0), vcp.Handler)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         base = "http://127.0.0.1:%s/" % server.server_address[1]
         try:
+            page_html = urllib.request.urlopen(base).read().decode("utf-8")
+            assert '"pay_methods": []' in page_html
+            assert '"x402_enabled": true' in page_html
+            admin_html = urllib.request.urlopen(base + "admin").read().decode("utf-8")
+            assert "已停用微信/支付宝新收款" in admin_html
+
             lookup_url = base + "api/order?id=" + legacy["order"]["id"]
             no_key = json.loads(urllib.request.urlopen(lookup_url).read())
             assert no_key["error"] == "unauthorized"
