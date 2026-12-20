@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import os
 import re
+from decimal import Decimal
 from typing import Any
 
 NETWORK = "eip155:84532"
+USDC_ASSET = "0x036CbD53842c5426634e7929541eC2318f3dCF7e"
+USDC_DECIMALS = 6
 DEFAULT_FACILITATOR_URL = "https://x402.org/facilitator"
 _ADDRESS_RE = re.compile(r"^0x[0-9a-fA-F]{40}$")
 
@@ -44,7 +47,11 @@ class Gateway:
     def requirements(self, price: str, resource_url: str, package_id: str) -> tuple[Any, Any]:
         from x402.schemas import ResourceConfig, ResourceInfo
 
+        if not re.fullmatch(r"\$(?:0|[1-9]\d*)(?:\.\d{1,6})?", str(price).strip()):
+            raise ValueError("invalid USDC price")
         pay_to = (os.environ.get("VOICE_X402_PAY_TO", "") or "").strip()
+        if not _ADDRESS_RE.fullmatch(pay_to):
+            raise ValueError("VOICE_X402_PAY_TO must be a valid EVM address")
         config = ResourceConfig(
             scheme="exact",
             network=NETWORK,
@@ -55,6 +62,14 @@ class Gateway:
         exact = [r for r in requirements if r.network == NETWORK and r.scheme == "exact"]
         if len(exact) != 1:
             raise RuntimeError("facilitator did not provide one Base Sepolia exact requirement")
+        requirement = exact[0].model_dump(mode="json", by_alias=True, exclude_none=True)
+        expected_amount = str(int(Decimal(str(price).strip()[1:]) * (10**USDC_DECIMALS)))
+        if (
+            str(requirement.get("asset") or "").lower() != USDC_ASSET.lower()
+            or str(requirement.get("payTo") or "").lower() != pay_to.lower()
+            or str(requirement.get("amount") or "") != expected_amount
+        ):
+            raise RuntimeError("facilitator returned an unexpected Base Sepolia USDC requirement")
         resource = ResourceInfo(
             url=resource_url,
             description=f"SecureDM voice package {package_id}",

@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="SecureDM x402 测试网实验说明：当前支持范围、钱包准备、测试币获取和安全注意事项。">
+<title>SecureDM x402 测试网实验说明</title>
+<style>
+:root{color-scheme:light;--bg:#f7f7f4;--ink:#1c1917;--muted:#57534e;--line:#d6d3d1;--accent:#0f766e;--notice:#fff7ed;--notice-line:#fed7aa}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.65 "Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+main{max-width:900px;margin:0 auto;padding:24px 20px 56px}
+a{color:var(--accent);text-underline-offset:3px}
+nav{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:24px}
+.langbar{display:flex;gap:8px}
+button{font:inherit;padding:6px 12px;border:1px solid var(--line);border-radius:6px;background:#fff;color:var(--ink);cursor:pointer}
+button[aria-pressed="true"]{border-color:var(--accent);color:var(--accent)}
+h1{font-size:clamp(1.7rem,4vw,2.25rem);line-height:1.2;margin:0 0 12px}
+h2{font-size:1.25rem;line-height:1.35;margin:30px 0 10px}
+h3{font-size:1.05rem;margin:20px 0 8px}
+p{margin:8px 0 14px}
+ul,ol{padding-left:24px}
+li{margin:6px 0}
+.lead{font-size:1.08rem;color:var(--muted)}
+.notice{margin:18px 0;padding:14px 16px;border:1px solid var(--notice-line);border-radius:8px;background:var(--notice)}
+.table-wrap{overflow-x:auto}
+table{width:100%;border-collapse:collapse;margin:12px 0 18px;background:#fff}
+th,td{text-align:left;vertical-align:top;padding:10px 12px;border:1px solid var(--line)}
+th{font-weight:650;background:#efefeb}
+code{font:0.92em Consolas,"Courier New",monospace;overflow-wrap:anywhere}
+.links{display:flex;flex-wrap:wrap;gap:8px 18px;margin:10px 0}
+.small{font-size:.92rem;color:var(--muted)}
+section[hidden]{display:none}
+@media(max-width:600px){main{padding:18px 14px 40px}nav{align-items:flex-start;flex-direction:column}th,td{padding:8px}}
+</style>
+<style id="gesso-text-wrap">h1,h2,h3{text-wrap:balance}p,li,figcaption,blockquote{text-wrap:pretty}</style>
+<style id="gesso-font-smoothing">html{-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}</style>
+</head>
+<body>
+<main>
+  <nav aria-label="页面导航">
+    <a href="__BASE__">返回语音充值页</a>
+    <div class="langbar" aria-label="Language">
+      <button type="button" id="zhButton" aria-pressed="true" onclick="setLang('zh')">中文</button>
+      <button type="button" id="enButton" aria-pressed="false" onclick="setLang('en')">English</button>
+    </div>
+  </nav>
+
+  <section id="zhContent">
+    <h1>SecureDM x402 测试网实验说明</h1>
+    <p class="lead">本页说明如何准备测试钱包、识别当前支持范围，以及在实验开放后安全完成测试网支付。</p>
+    <div class="notice" role="status">
+      <strong>当前状态：__PAYMENT_STATUS_ZH__</strong>
+      旧支付方式已停用。只有充值页明确显示 x402 测试网付款入口后，才可按本指南操作。
+    </div>
+
+    <h2>网站当前支持什么</h2>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>网络</th><th>资产</th><th>网站状态</th></tr></thead>
+        <tbody>
+          <tr><td>Base Sepolia 测试网</td><td>测试网 USDC</td><td>仅在充值页明确开放时可用</td></tr>
+          <tr><td>其他网络或币种</td><td>其他测试币、主网资产和比特币</td><td>暂不支持，请勿转账</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>请只使用本页和充值页明确列出的网络与资产。第三方服务支持某个网络，并不代表 SecureDM 支持该网络。</p>
+
+    <h2>这是一次测试网实验</h2>
+    <ul>
+      <li>测试网 USDC 和其他测试币没有现金价值，不能提现、兑换现金或转成主网资产。</li>
+      <li>实验期间领取的语音额度只用于体验服务，不是现金余额；不提供现金退款或兑换。</li>
+      <li>测试网络和实验服务可能中断或重置。实验结束时，未使用的实验额度可能失效。</li>
+      <li>请勿使用真实资金，也不要把主网资产桥接到测试网。</li>
+    </ul>
+
+    <h2>准备独立的测试钱包</h2>
+    <ol>
+      <li>使用充值页支持的钱包。如果页面无法连接钱包，或钱包显示的信息与页面不一致，请停止操作。</li>
+      <li>建议为实验单独创建钱包账户，不要连接持有真实资产的主钱包。</li>
+      <li>不要向网站或任何人提供助记词、私钥、钱包密码或恢复码。它们不是付款所需信息。</li>
+      <li>测试网交易和钱包地址是公开信息，其他链上观察者可能看到交易记录。</li>
+    </ol>
+
+    <h2>网络和测试币</h2>
+    <div class="table-wrap">
+      <table>
+        <tbody>
+          <tr><th>网络名称</th><td>Base Sepolia</td></tr>
+          <tr><th>Chain ID</th><td><code>0x14A34</code>（十六进制）</td></tr>
+          <tr><th>RPC</th><td><code>https://sepolia.base.org</code></td></tr>
+          <tr><th>区块浏览器</th><td><a href="https://sepolia.basescan.org/" target="_blank" rel="noopener noreferrer">Base Sepolia Basescan</a></td></tr>
+          <tr><th>实验资产</th><td>仅限网站支付请求中明确显示的 Base Sepolia 测试 USDC</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>可通过 <a href="https://faucet.circle.com/" target="_blank" rel="noopener noreferrer">Circle Testnet Faucet</a> 申请测试 USDC。Base 官方说明和其他测试网 faucet 见 <a href="https://docs.base.org/get-started/get-funds" target="_blank" rel="noopener noreferrer">Base 获取测试资金指南</a>。faucet 有资格、额度和频率限制，是否可用由服务方决定。</p>
+    <p>只有在钱包明确提示需要时，才从可信 faucet 申请 Base Sepolia 测试 ETH。不要为实验购买或转入真实 ETH。</p>
+
+    <h2>实验开放后的支付步骤</h2>
+    <ol>
+      <li>打开<a href="__BASE__">语音充值页</a>，确认页面明确显示 x402 测试网支付已开放。若显示“暂未开放”，到此为止，不要转账。</li>
+      <li>选择套餐并连接测试钱包。确认钱包切换到 Base Sepolia。</li>
+      <li>在钱包确认窗口核对网络、资产和金额。若显示 Base 主网、未知代币、金额不符或无限额度授权，拒绝签名并停止操作。</li>
+      <li>只在钱包中确认网站发起的 x402 请求，不要手动向地址转账，也不要扫描他人发送的收款码。</li>
+      <li>等待网站显示结算状态。若仍在处理中，保留订单号和订单访问密钥并使用页面查询，不要重复创建付款。</li>
+      <li>结算成功后，按页面提示复制兑换码并在密信语音频道兑换。</li>
+    </ol>
+
+    <h2>让 Agent 协助购买</h2>
+    <p>你可以把本页交给信任的 AI Agent 阅读，让它解释支持范围、协助选择套餐并引导购买。也可在兼容 x402 支付的 MCP 客户端中连接本站的 <code>https://www.babelspan.com/voice-pay/mcp</code>，使用 <code>list_voice_packages</code>、<code>purchase_voice_p30</code>、<code>get_voice_order_status</code> 和 <code>get_voice_redeem_code</code> 工具。普通 MCP 客户端未必支持 x402 付款；只有当充值页显示测试网付款已开放时，购买工具才可用。MCP 服务不持有用户私钥，但付款签名是否需要人工确认取决于客户端设置。请选择逐笔询问并由你确认的钱包客户端；不要启用自动批准、无限额度或无确认授权。不要把助记词、私钥、密码或恢复码交给 Agent。</p>
+
+    <h2>常见问题</h2>
+    <h3>充值按钮是灰色或页面说暂未开放</h3>
+    <p>这是正常的关闭状态。不要转账，也不要通过其他地址尝试付款。</p>
+    <h3>钱包没有 Base Sepolia 网络或测试 USDC</h3>
+    <p>仅使用上方官方文档和 faucet。不要桥接主网资产；钱包自动添加网络时仍须核对 Chain ID。</p>
+    <h3>钱包提示网络或代币不受支持</h3>
+    <p>停止操作并取消签名。不要尝试更换到另一个网络，也不要用相似名称的代币代替。</p>
+    <h3>付款后状态仍未更新</h3>
+    <p>先用订单号和私密访问密钥查询。不要公开访问密钥；联系支持时只提供必要的订单信息，不要发送助记词、私钥或钱包截图中的敏感内容。</p>
+
+    <h2>其他网络何时会加入</h2>
+    <p>如果支持范围发生变化，我们会更新本页和充值页。测试网实验不代表主网收费已开放；请勿自行替换网络、资产或收款地址。</p>
+    <p class="small">第三方 faucet 和网络服务由其各自运营方提供，规则可能变化。请以官方页面和网站支付页面实时显示的信息为准。</p>
+    <h2>自愿支持 Babelspan（与充值无关）</h2>
+    <p>如果 SecureDM 或 Babelspan 对你有帮助，可以自愿表达感谢。捐赠不属于服务购买，也不会兑换语音额度或其他权益。</p>
+    <p><strong>捐赠地址（EVM）</strong><br><code>0x656a52463576dA3A9C22947417b72FdEBD9c0dec</code></p>
+    <p>此地址仅用于 Bitget Wallet 支持的 EVM 主网：可发送该网络的原生币或 ERC-20 代币（例如 ETH、USDC 或 USDT，具体取决于所选网络）。请先确认发送方和接收方网络一致。Bitget Wallet 支持的网络列表见<a href="https://web3.bitget.com/assets/mainnets" target="_blank" rel="noopener noreferrer">官方网络目录</a>。此地址不接收 BTC、SOL、TRX 等非 EVM 资产，也不接收任何测试网代币；这些网络需要不同地址，目前未开放捐赠。无需邮件确认；我们不会自动兑换捐赠资产。链上转账通常不可撤销。</p>
+  </section>
+
+  <section id="enContent" lang="en" hidden>
+    <h1>SecureDM x402 Testnet Experiment Guide</h1>
+    <p class="lead">Learn how to prepare a test wallet, check what the site supports, and make a testnet payment if the experiment is enabled.</p>
+    <div class="notice" role="status">
+      <strong>Current status: __PAYMENT_STATUS_EN__</strong>
+      Legacy payment methods are retired. Follow this guide only if the top-up page explicitly shows an x402 testnet payment option.
+    </div>
+
+    <h2>What the site currently supports</h2>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Network</th><th>Asset</th><th>Site status</th></tr></thead>
+        <tbody>
+          <tr><td>Base Sepolia testnet</td><td>Test USDC</td><td>Available only when the top-up page explicitly enables it</td></tr>
+          <tr><td>Other networks or tokens</td><td>Other test tokens, mainnet assets, and Bitcoin</td><td>Not supported; do not transfer funds</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>Use only networks and assets explicitly listed in this guide and on the top-up page. Support advertised by a third party does not mean SecureDM supports that network.</p>
+
+    <h2>This is a testnet experiment</h2>
+    <ul>
+      <li>Test USDC and other test tokens have no cash value. They cannot be withdrawn, exchanged for cash, or converted to mainnet assets.</li>
+      <li>Experimental voice credits are for trying the service, not a cash balance. They cannot be refunded or exchanged for cash.</li>
+      <li>Testnets and the experiment can be interrupted or reset. Unused experimental credits may expire when the experiment ends.</li>
+      <li>Do not use real funds or bridge mainnet assets to a testnet.</li>
+    </ul>
+
+    <h2>Prepare a separate test wallet</h2>
+    <ol>
+      <li>Use a wallet supported by the top-up page. If the page cannot connect to it, or the wallet displays details that do not match the page, stop.</li>
+      <li>Create a separate wallet account for this experiment. Avoid connecting an account that holds real assets.</li>
+      <li>Never share your seed phrase, private key, wallet password, or recovery code with the site or anyone else. They are not needed to pay.</li>
+      <li>Testnet transactions and wallet addresses are public information and may be seen by other observers.</li>
+    </ol>
+
+    <h2>Network and test tokens</h2>
+    <div class="table-wrap">
+      <table>
+        <tbody>
+          <tr><th>Network</th><td>Base Sepolia</td></tr>
+          <tr><th>Chain ID</th><td><code>0x14A34</code> (hexadecimal)</td></tr>
+          <tr><th>RPC</th><td><code>https://sepolia.base.org</code></td></tr>
+          <tr><th>Block explorer</th><td><a href="https://sepolia.basescan.org/" target="_blank" rel="noopener noreferrer">Base Sepolia Basescan</a></td></tr>
+          <tr><th>Experiment asset</th><td>Only Base Sepolia test USDC explicitly shown in the site's payment request</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>Request test USDC from the <a href="https://faucet.circle.com/" target="_blank" rel="noopener noreferrer">Circle Testnet Faucet</a>. See the <a href="https://docs.base.org/get-started/get-funds" target="_blank" rel="noopener noreferrer">Base guide to test funds</a> for official information and other faucets. Faucets have their own eligibility, limits, and rate rules.</p>
+    <p>Request Base Sepolia test ETH from a trusted faucet only if your wallet explicitly says it is needed. Never buy or send real ETH for this experiment.</p>
+
+    <h2>Payment steps if the experiment is enabled</h2>
+    <ol>
+      <li>Open the <a href="__BASE__">voice top-up page</a> and confirm that x402 testnet payments are explicitly enabled. If it says unavailable, stop and do not transfer funds.</li>
+      <li>Select a package and connect the test wallet. Confirm that the wallet is on Base Sepolia.</li>
+      <li>Check the network, asset, and amount in the wallet confirmation. Reject and stop if it shows Base Mainnet, an unknown token, an incorrect amount, or an unlimited approval.</li>
+      <li>Confirm only the x402 request initiated by the site. Do not manually transfer tokens to an address or scan a payment QR code sent by someone else.</li>
+      <li>Wait for the settlement status. If it is pending, keep the order ID and private access key and check the order page. Do not create a duplicate payment.</li>
+      <li>After settlement, copy the redeem code and redeem it in the SecureDM voice channel.</li>
+    </ol>
+
+    <h2>Using an agent to help with a purchase</h2>
+    <p>You may ask an AI agent you trust to read this guide, explain the supported options, help choose a package, and guide checkout. An x402-capable MCP client can connect to <code>https://www.babelspan.com/voice-pay/mcp</code> and use <code>list_voice_packages</code>, <code>purchase_voice_p30</code>, <code>get_voice_order_status</code>, and <code>get_voice_redeem_code</code>. Ordinary MCP clients may not support x402 payments; purchase tools are usable only while the top-up page shows testnet payments enabled. The MCP service never holds user private keys, but whether a payment signature requires human approval depends on the client. Choose a wallet client that asks you before each payment; do not enable automatic approval, unlimited spending, or unconfirmed authorization. Never give an agent your seed phrase, private key, password, or recovery code.</p>
+
+    <h2>Common questions</h2>
+    <h3>The payment button is disabled or the page says unavailable</h3>
+    <p>That is the intended closed state. Do not transfer funds or try another address.</p>
+    <h3>The wallet has no Base Sepolia network or test USDC</h3>
+    <p>Use only the official documentation and faucets above. Do not bridge mainnet funds. Verify the Chain ID even if the wallet adds the network automatically.</p>
+    <h3>The wallet says the network or token is unsupported</h3>
+    <p>Stop and cancel the signature. Do not switch to another network or substitute a similarly named token.</p>
+    <h3>The payment status has not updated</h3>
+    <p>Check using the order ID and private access key. Do not publish the access key. When contacting support, share only necessary order details and never send a seed phrase, private key, or sensitive wallet screenshots.</p>
+
+    <h2>When other networks may be added</h2>
+    <p>If support changes, this guide and the top-up page will be updated. A testnet experiment does not mean mainnet payments are enabled. Do not substitute another network, asset, or recipient address.</p>
+    <p class="small">Third-party faucets and network services are operated independently and may change their rules. Follow their official pages and the live payment details displayed by the site.</p>
+    <h2>Voluntary support for Babelspan (separate from top-ups)</h2>
+    <p>If SecureDM or Babelspan has been useful to you, you may show your appreciation with a voluntary donation. A donation is not a service purchase and does not provide voice credits or other benefits.</p>
+    <p><strong>EVM donation address</strong><br><code>0x656a52463576dA3A9C22947417b72FdEBD9c0dec</code></p>
+    <p>This address is for EVM mainnets supported by Bitget Wallet. It can receive the native asset or ERC-20 tokens on the selected network (for example ETH, USDC, or USDT where available). Make sure the sending and receiving networks match. See the <a href="https://web3.bitget.com/assets/mainnets" target="_blank" rel="noopener noreferrer">official Bitget Wallet network directory</a>. Do not send BTC, SOL, TRX, other non-EVM assets, or testnet tokens to this address; those networks require different addresses and donations on them are not enabled. No email confirmation is needed. Donations are not automatically exchanged. On-chain transfers are generally irreversible.</p>
+  </section>
+</main>
+<script>
+function setLang(lang){
+  const english=lang==='en';
+  document.documentElement.lang=english?'en':'zh-CN';
+  document.getElementById('zhContent').hidden=english;
+  document.getElementById('enContent').hidden=!english;
+  document.getElementById('zhButton').setAttribute('aria-pressed',String(!english));
+  document.getElementById('enButton').setAttribute('aria-pressed',String(english));
+  document.title=english?'SecureDM x402 Testnet Experiment Guide':'SecureDM x402 测试网实验说明';
+}
+</script>
+</body>
+</html>

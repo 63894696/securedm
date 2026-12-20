@@ -16,6 +16,8 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
+import ipaddress
 import json
 import os
 import re
@@ -24,6 +26,7 @@ import sys
 import threading
 import time
 import urllib.parse
+from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -37,6 +40,7 @@ import voice_x402  # noqa: E402
 HOST = os.environ.get("VOICE_PORTAL_HOST", "127.0.0.1")
 PORT = int(os.environ.get("VOICE_PORTAL_PORT", "18821"))
 ADMIN_TOKEN = os.environ.get("VOICE_PORTAL_ADMIN_TOKEN", "").strip()
+MCP_INTERNAL_TOKEN = os.environ.get("VOICE_X402_MCP_INTERNAL_TOKEN", "").strip()
 CFG_PATH = Path(
     os.environ.get(
         "VOICE_PORTAL_CFG",
@@ -114,19 +118,21 @@ def _default_warning(lang: str = "zh", *, auto: bool = False) -> str:
     if lang == "en":
         if enabled:
             return (
-                "Testnet only: payments use USDC on Base Sepolia. Do not send real funds; "
-                "Base mainnet payments are not supported."
+                "Public testnet experiment only: currently, only Base Sepolia test USDC is supported. "
+                "Test tokens have no cash value and cannot be withdrawn or exchanged for cash. "
+                "Do not send real funds; mainnet and other networks or tokens are not supported."
             )
         return (
             "Top-ups are temporarily unavailable. The old payment methods are retired; "
-            "x402 Base Sepolia testnet payments are not enabled yet. Do not transfer funds."
+            "x402 testnet payments are not enabled yet. Do not transfer funds."
         )
     if enabled:
         return (
-            "仅支持 Base Sepolia 测试网 USDC。请勿转入真实资金；当前不支持 Base 主网付款。"
+            "仅用于公开测试网实验：目前只支持 Base Sepolia 测试网 USDC。测试币无现金价值，"
+            "不可提现或兑换现金。请勿转入真实资金；主网及其他网络、币种均未接入。"
         )
     return (
-        "充值暂未开放：原支付方式已停用，x402 Base Sepolia 测试网尚未启用。请勿转账。"
+        "充值暂未开放：原支付方式已停用，x402 测试网付款尚未启用。请勿转账。"
     )
 
 
@@ -680,6 +686,120 @@ def _x402_payment_key(payment: Any, payer: str, network: str, asset: str) -> str
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
+def create_mcp_x402_order(package_id: str, payment: dict[str, Any]) -> dict[str, Any]:
+    if not voice_x402.enabled():
+        return {"ok": False, "error": "x402_disabled"}
+    cfg = load_cfg()
+    package = _pkg(cfg, package_id)
+    if not package or not _valid_usdc_price(package.get("price_usdc")):
+        return {"ok": False, "error": "bad_package"}
+
+    payer = str(payment.get("payer") or "").strip()
+    network = str(payment.get("network") or "").strip()
+    asset = str(payment.get("asset") or "").strip()
+    amount = str(payment.get("amount") or "").strip()
+    nonce = str(payment.get("nonce") or "").strip()
+    if not re.fullmatch(r"0x[0-9a-fA-F]{40}", payer):
+        return {"ok": False, "error": "invalid_payer"}
+    if network != voice_x402.NETWORK or asset.lower() != voice_x402.USDC_ASSET.lower():
+        return {"ok": False, "error": "unsupported_payment"}
+    if not re.fullmatch(r"0x[0-9a-fA-F]{64}", nonce):
+        return {"ok": False, "error": "invalid_payment_nonce"}
+    expected_amount = str(
+        int(Decimal(str(package["price_usdc"])[1:]) * (10**voice_x402.USDC_DECIMALS))
+    )
+    if amount != expected_amount:
+        return {"ok": False, "error": "payment_amount_mismatch"}
+
+    payment_key = hashlib.sha256(
+        f"{network.lower()}:{asset.lower()}:{payer.lower()}:{nonce.lower()}".encode("utf-8")
+    ).hexdigest()
+    now = time.time()
+    with _LOCK:
+        data = _load_orders()
+        if any(
+            isinstance(existing, dict) and existing.get("payment_key") == payment_key
+            for existing in data.get("orders", {}).values()
+        ):
+            return {"ok": False, "error": "payment_replayed"}
+        cutoff = now - ORDER_CREATE_IP_WINDOW
+        payer_orders = sum(
+            1
+            for existing in data.get("orders", {}).values()
+            if isinstance(existing, dict)
+            and existing.get("pay_method") == "x402"
+            and str(existing.get("payment_payer") or "").lower() == payer.lower()
+            and float(existing.get("created_at") or 0) >= cutoff
+            and existing.get("status")
+            in ("settling", "settled", "fulfilled", "settlement_review")
+        )
+        if payer_orders >= X402_PAYER_ORDER_MAX:
+            return {"ok": False, "error": "payer_order_limited"}
+
+        created = create_order(package_id, "x402", note="mcp", client_ip="?")
+        if not created.get("ok"):
+            return created
+        data = _load_orders()
+        order = data["orders"].get(str(created["order"]["id"]))
+        if not isinstance(order, dict) or order.get("status") != "created":
+            return {"ok": False, "error": "order_creation_failed"}
+        order.update({
+            "status": "settling",
+            "payment_key": payment_key,
+            "payment_payer": payer,
+            "payment_network": network,
+            "payment_asset": asset,
+            "payment_amount": amount,
+            "payment_method": "mcp",
+            "settlement_started_at": now,
+        })
+        _save_orders(data)
+        created["order"] = _public_order(order)
+        created["payment_key"] = payment_key
+        return created
+
+
+def finalize_mcp_x402_order(order_id: str, receipt: dict[str, Any]) -> dict[str, Any]:
+    transaction = str(receipt.get("transaction") or "").strip()
+    network = str(receipt.get("network") or "").strip()
+    payer = str(receipt.get("payer") or "").strip()
+    asset = str(receipt.get("asset") or "").strip()
+    amount = str(receipt.get("amount") or "").strip()
+    payment_key = str(receipt.get("payment_key") or "").strip()
+    if receipt.get("success") is not True:
+        return {"ok": False, "error": "settlement_not_successful"}
+    if not re.fullmatch(r"0x[0-9a-fA-F]{64}", transaction):
+        return {"ok": False, "error": "invalid_settlement_transaction"}
+
+    with _LOCK:
+        data = _load_orders()
+        order = data["orders"].get(order_id)
+        if not isinstance(order, dict):
+            return {"ok": False, "error": "not_found"}
+        if order.get("pay_method") != "x402" or order.get("payment_method") != "mcp":
+            return {"ok": False, "error": "wrong_payment_method"}
+        if (
+            network != voice_x402.NETWORK
+            or payer.lower() != str(order.get("payment_payer") or "").lower()
+            or asset.lower() != str(order.get("payment_asset") or "").lower()
+            or amount != str(order.get("payment_amount") or "")
+            or payment_key != str(order.get("payment_key") or "")
+        ):
+            return {"ok": False, "error": "settlement_receipt_mismatch"}
+        if order.get("status") == "fulfilled":
+            if str(order.get("tx_hash") or "").lower() == transaction.lower():
+                return {"ok": True, "order": _public_order(order)}
+            return {"ok": False, "error": "settlement_receipt_mismatch"}
+        if order.get("status") not in ("settling", "settled"):
+            return {"ok": False, "error": "invalid_state"}
+        order["status"] = "settled"
+        order["tx_hash"] = transaction
+        order["paid_at"] = order.get("paid_at") or time.time()
+        order["approved_at"] = order.get("approved_at") or order["paid_at"]
+        _save_orders(data)
+        return _fulfill_settled_x402_order(order, data)
+
+
 def _fulfill_settled_x402_order(order: dict[str, Any], data: dict[str, Any]) -> dict[str, Any]:
     if order.get("status") == "fulfilled" and order.get("code"):
         return {"ok": True, "order": _public_order(order)}
@@ -1055,6 +1175,7 @@ button:disabled{opacity:.5;cursor:not-allowed}
   <h1 id="pageTitle"></h1>
   <section class="promo" id="promo"></section>
   <div class="warn" id="warn"></div>
+  <p class="hint" style="margin:-6px 0 14px"><a id="guideLink" href="guide"></a></p>
   <div style="font-size:13px;margin:0 0 12px"><a id="dlLink" href="https://dm.babelspan.com/" style="color:var(--acc);font-weight:600"></a><span id="dlHint" style="color:var(--mut)"></span></div>
   <div id="webEntries" style="font-size:13px;margin:0 0 14px;display:flex;flex-wrap:wrap;gap:8px"></div>
   <div id="steps" style="font-size:13px;color:var(--mut)"></div>
@@ -1092,6 +1213,7 @@ const BASE=__BASE__;
 const UI={
   zh:{
     download:'打开密信网页入口', downloadHint:' · 浏览器即用，无需安装包',
+    guideLink:'测试网支付实验说明：钱包、测试币与安全注意事项',
     openPc:'电脑端打开', openPad:'平板端打开',
     steps:'①选择套餐 ②连接钱包并在 Base Sepolia 测试网付款 ③结算成功后领取语音兑换码',
     x402Steps:'①选择 USDC 套餐 ②连接钱包并在 Base Sepolia 测试网付款 ③结算成功后领取语音兑换码',
@@ -1118,6 +1240,7 @@ const UI={
   },
   en:{
     download:'Open SecureDM web entry', downloadHint:' · Browser only — no install package',
+    guideLink:'Testnet payment guide: wallets, test tokens, and safety',
     openPc:'Open on PC', openPad:'Open on tablet',
     steps:'1) Choose a package  2) Connect a wallet and pay on Base Sepolia testnet  3) Redeem voice credit after settlement',
     x402Steps:'1) Choose a USDC package  2) Connect a wallet and pay on Base Sepolia testnet  3) Redeem voice credit after settlement',
@@ -1224,6 +1347,7 @@ function applyStatic(){
   document.title = document.getElementById('pageTitle').textContent;
   document.getElementById('promo').innerHTML = (lang==='en' ? (CFG.promo_html_en||CFG.promo_html) : CFG.promo_html) || '';
   document.getElementById('warn').textContent = (lang==='en' ? (CFG.warning_en||CFG.warning) : CFG.warning) || '';
+  document.getElementById('guideLink').textContent = t('guideLink');
   document.getElementById('dlLink').textContent = t('download');
   document.getElementById('dlHint').textContent = t('downloadHint');
   const we=document.getElementById('webEntries');
@@ -1616,6 +1740,18 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):  # noqa: ANN002
         pass
 
+    def _mcp_internal_authorized(self) -> bool:
+        if not MCP_INTERNAL_TOKEN:
+            return False
+        try:
+            peer = ipaddress.ip_address(self.client_address[0])
+        except ValueError:
+            return False
+        return peer.is_loopback and hmac.compare_digest(
+            self.headers.get("X-Portal-Internal-Token", ""),
+            MCP_INTERNAL_TOKEN,
+        )
+
     def _client_ip(self) -> str:
         # 仅信任反代设置的头：优先 X-Real-IP；XFF 取最后一跳(nginx 已用 $remote_addr 覆盖)
         xri = (self.headers.get("X-Real-IP") or "").strip()
@@ -1661,6 +1797,40 @@ class Handler(BaseHTTPRequestHandler):
         u = urllib.parse.urlparse(self.path)
         path = u.path
         q = urllib.parse.parse_qs(u.query)
+        if path.startswith("/api/internal/x402-mcp/"):
+            if not self._mcp_internal_authorized():
+                return self._json({"ok": False, "error": "unauthorized"}, 403)
+            if path == "/api/internal/x402-mcp/packages":
+                if not voice_x402.enabled():
+                    return self._json({"ok": False, "error": "x402_disabled"}, 503)
+                packages = [
+                    {
+                        "id": str(package.get("id") or ""),
+                        "label": str(package.get("label") or package.get("id") or ""),
+                        "minutes": int(package.get("minutes") or 0),
+                        "price_usdc": str(package.get("price_usdc") or ""),
+                    }
+                    for package in (load_cfg().get("packages") or [])
+                    if isinstance(package, dict)
+                    and _valid_usdc_price(package.get("price_usdc"))
+                    and int(package.get("minutes") or 0) > 0
+                ]
+                return self._json({
+                    "ok": True,
+                    "network": voice_x402.NETWORK,
+                    "asset": voice_x402.USDC_ASSET,
+                    "packages": packages,
+                })
+            if path == "/api/internal/x402-mcp/order":
+                order_id = (q.get("id") or [""])[0].strip().upper()
+                if (q.get("code") or ["0"])[0] == "1":
+                    return self._json(
+                        get_order_code(order_id, self.headers.get("X-Order-Access", ""))
+                    )
+                return self._json(
+                    get_order(order_id, self.headers.get("X-Order-Access", ""))
+                )
+            return self._json({"ok": False, "error": "not_found"}, 404)
         if path in ("/", "/index.html"):
             cfg = load_cfg()
             base = os.environ.get("VOICE_PORTAL_PUBLIC_BASE", "/").strip() or "/"
@@ -1688,6 +1858,31 @@ class Handler(BaseHTTPRequestHandler):
                 }, ensure_ascii=False))
             )
             return self._html(page)
+        if path == "/guide":
+            base = os.environ.get("VOICE_PORTAL_PUBLIC_BASE", "/").strip() or "/"
+            if not base.endswith("/"):
+                base += "/"
+            guide_path = _HERE / "web_assets" / "voice_x402_guide.html"
+            if not guide_path.is_file():
+                return self._json({"ok": False, "error": "payment_guide_missing"}, 503)
+            enabled = voice_x402.enabled()
+            status_zh = (
+                "x402 测试网付款开关已开启；仍须核对充值页和钱包请求"
+                if enabled
+                else "充值暂未开放，不能付款"
+            )
+            status_en = (
+                "the x402 testnet payment switch is on; verify the top-up page and wallet request"
+                if enabled
+                else "top-ups are unavailable; payments cannot be made"
+            )
+            guide = (
+                guide_path.read_text(encoding="utf-8")
+                .replace("__BASE__", urllib.parse.quote(base, safe="/"))
+                .replace("__PAYMENT_STATUS_ZH__", status_zh)
+                .replace("__PAYMENT_STATUS_EN__", status_en)
+            )
+            return self._html(guide)
         if path == "/admin":
             base = os.environ.get("VOICE_PORTAL_PUBLIC_BASE", "/").strip() or "/"
             if not base.endswith("/"):
@@ -1761,6 +1956,25 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802
         u = urllib.parse.urlparse(self.path)
         path = u.path
+        if path.startswith("/api/internal/x402-mcp/"):
+            if not self._mcp_internal_authorized():
+                return self._json({"ok": False, "error": "unauthorized"}, 403)
+            body = self._read_json()
+            if path == "/api/internal/x402-mcp/order":
+                return self._json(
+                    create_mcp_x402_order(
+                        str(body.get("package_id") or ""),
+                        body.get("payment") if isinstance(body.get("payment"), dict) else {},
+                    )
+                )
+            if path == "/api/internal/x402-mcp/settle":
+                return self._json(
+                    finalize_mcp_x402_order(
+                        str(body.get("order_id") or "").strip().upper(),
+                        body.get("receipt") if isinstance(body.get("receipt"), dict) else {},
+                    )
+                )
+            return self._json({"ok": False, "error": "not_found"}, 404)
         ip = self._client_ip()
         if not _rate_ok(ip):
             return self._json({"ok": False, "error": "rate_limited", "diagnosable": "请求过频"}, 429)

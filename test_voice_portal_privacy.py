@@ -247,6 +247,190 @@ def test_x402_disabled_flag_blocks_configured_and_pending_orders():
         assert status == 503 and result["error"] == "x402_disabled"
 
 
+def test_mcp_x402_order_requires_matching_payment_and_fulfills_once():
+    with tempfile.TemporaryDirectory() as td:
+        cfgp = Path(td) / "portal.json"
+        cfgp.write_text(json.dumps({
+            "packages": [{"id": "p1", "minutes": 60, "price_usdc": "$0.01"}],
+            "pay_methods": [],
+        }), encoding="utf-8")
+        vcp = _load_env("_vcp_mcp_x402", "voice_code_portal.py", {
+            "VOICE_PORTAL_CFG": str(cfgp), "VOICE_PORTAL_ORDERS": str(Path(td) / "orders.json"),
+            "VOICE_PORTAL_ASSETS": td, "VOICE_BILLING_PATH": str(Path(td) / "billing.json"),
+            "VOICE_BILLING_AUDIT": str(Path(td) / "audit.jsonl"),
+            "VOICE_BILLING_ENABLED": "0", "VOICE_X402_ENABLED": "1",
+            "VOICE_X402_PAY_TO": "0x0000000000000000000000000000000000000003",
+        })
+        payment = {
+            "payer": "0x0000000000000000000000000000000000000002",
+            "network": vcp.voice_x402.NETWORK,
+            "asset": vcp.voice_x402.USDC_ASSET,
+            "amount": "10000",
+            "nonce": "0x" + "11" * 32,
+        }
+        created = vcp.create_mcp_x402_order("p1", payment)
+        assert created["ok"]
+        oid, secret = created["order"]["id"], created["access_secret"]
+        assert created["order"]["status"] == "settling"
+        assert vcp.create_mcp_x402_order("p1", payment)["error"] == "payment_replayed"
+        wrong_amount = dict(payment, amount="20000", nonce="0x" + "22" * 32)
+        assert vcp.create_mcp_x402_order("p1", wrong_amount)["error"] == "payment_amount_mismatch"
+
+        receipt = {
+            "success": True,
+            "transaction": "0x" + "ab" * 32,
+            "network": payment["network"],
+            "payer": payment["payer"],
+            "asset": payment["asset"],
+            "amount": payment["amount"],
+            "payment_key": created["payment_key"],
+        }
+        settled = vcp.finalize_mcp_x402_order(oid, receipt)
+        assert settled["ok"] and settled["order"]["status"] == "fulfilled"
+        assert vcp.get_order_code(oid, secret)["ok"]
+        assert vcp.finalize_mcp_x402_order(oid, receipt)["ok"]
+        changed_receipt = dict(receipt, transaction="0x" + "cd" * 32)
+        assert vcp.finalize_mcp_x402_order(oid, changed_receipt)["error"] == "settlement_receipt_mismatch"
+
+
+def test_mcp_internal_api_requires_loopback_token():
+    with tempfile.TemporaryDirectory() as td:
+        cfgp = Path(td) / "portal.json"
+        cfgp.write_text(json.dumps({
+            "packages": [{"id": "p1", "minutes": 60, "price_usdc": "$0.01"}],
+            "pay_methods": [],
+        }), encoding="utf-8")
+        vcp = _load_env("_vcp_mcp_internal", "voice_code_portal.py", {
+            "VOICE_PORTAL_CFG": str(cfgp), "VOICE_PORTAL_ORDERS": str(Path(td) / "orders.json"),
+            "VOICE_PORTAL_ASSETS": td, "VOICE_BILLING_PATH": str(Path(td) / "billing.json"),
+            "VOICE_BILLING_AUDIT": str(Path(td) / "audit.jsonl"),
+            "VOICE_BILLING_ENABLED": "0", "VOICE_X402_ENABLED": "1",
+            "VOICE_X402_PAY_TO": "0x0000000000000000000000000000000000000003",
+            "VOICE_X402_MCP_INTERNAL_TOKEN": "unit-test-token",
+        })
+        server = ThreadingHTTPServer(("127.0.0.1", 0), vcp.Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        base = "http://127.0.0.1:%s/api/internal/x402-mcp/packages" % server.server_address[1]
+        try:
+            try:
+                urllib.request.urlopen(base)
+                assert False, "internal API accepted an unauthenticated request"
+            except urllib.error.HTTPError as error:
+                assert error.code == 403
+            request = urllib.request.Request(
+                base,
+                headers={"X-Portal-Internal-Token": "unit-test-token"},
+            )
+            response = json.loads(urllib.request.urlopen(request).read().decode("utf-8"))
+            assert response["ok"] and response["packages"][0]["id"] == "p1"
+
+            payment = {
+                "payer": "0x0000000000000000000000000000000000000002",
+                "network": vcp.voice_x402.NETWORK,
+                "asset": vcp.voice_x402.USDC_ASSET,
+                "amount": "10000",
+                "nonce": "0x" + "11" * 32,
+            }
+            order_url = base.rsplit("/", 1)[0] + "/order"
+            order_request = urllib.request.Request(
+                order_url,
+                data=json.dumps({"package_id": "p1", "payment": payment}).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "X-Portal-Internal-Token": "unit-test-token",
+                },
+                method="POST",
+            )
+            created = json.loads(
+                urllib.request.urlopen(order_request).read().decode("utf-8")
+            )
+            assert created["ok"] and created["order"]["status"] == "settling"
+
+            receipt = {
+                "success": True,
+                "transaction": "0x" + "ab" * 32,
+                "network": payment["network"],
+                "payer": payment["payer"],
+                "asset": payment["asset"],
+                "amount": payment["amount"],
+                "payment_key": created["payment_key"],
+            }
+            settle_request = urllib.request.Request(
+                order_url.replace("/order", "/settle"),
+                data=json.dumps({
+                    "order_id": created["order"]["id"],
+                    "receipt": receipt,
+                }).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "X-Portal-Internal-Token": "unit-test-token",
+                },
+                method="POST",
+            )
+            settled = json.loads(
+                urllib.request.urlopen(settle_request).read().decode("utf-8")
+            )
+            assert settled["ok"] and settled["order"]["status"] == "fulfilled"
+
+            lookup = urllib.request.Request(
+                order_url + "?id=" + created["order"]["id"] + "&code=1",
+                headers={
+                    "X-Portal-Internal-Token": "unit-test-token",
+                    "X-Order-Access": created["access_secret"],
+                },
+            )
+            code_result = json.loads(
+                urllib.request.urlopen(lookup).read().decode("utf-8")
+            )
+            assert code_result["ok"] and code_result["code"]
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+
+
+def test_testnet_guide_is_available_while_payments_are_disabled():
+    with tempfile.TemporaryDirectory() as td:
+        cfgp = Path(td) / "portal.json"
+        cfgp.write_text(json.dumps({"packages": [], "pay_methods": []}), encoding="utf-8")
+        vcp = _load_env("_vcp_guide", "voice_code_portal.py", {
+            "VOICE_PORTAL_CFG": str(cfgp), "VOICE_PORTAL_ORDERS": str(Path(td) / "orders.json"),
+            "VOICE_PORTAL_ASSETS": td, "VOICE_BILLING_PATH": str(Path(td) / "billing.json"),
+            "VOICE_BILLING_AUDIT": str(Path(td) / "audit.jsonl"),
+            "VOICE_PORTAL_PUBLIC_BASE": "/voice-pay/",
+            "VOICE_BILLING_ENABLED": "0", "VOICE_X402_ENABLED": "0",
+        })
+        server = ThreadingHTTPServer(("127.0.0.1", 0), vcp.Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        base = "http://127.0.0.1:%s/" % server.server_address[1]
+        try:
+            page_html = urllib.request.urlopen(base).read().decode("utf-8")
+            guide_html = urllib.request.urlopen(base + "guide").read().decode("utf-8")
+            assert 'id="guideLink" href="guide"' in page_html
+            assert 'href="/voice-pay/"' in guide_html
+            assert "充值暂未开放，不能付款" in guide_html
+            assert "Base Sepolia" in guide_html
+            assert "其他网络或币种" in guide_html
+            assert "不能提现" in guide_html
+            assert "让 Agent 协助购买" in guide_html
+            assert "https://www.babelspan.com/voice-pay/mcp" in guide_html
+            assert "0x656a52463576dA3A9C22947417b72FdEBD9c0dec" in guide_html
+            assert "contribute@babelspan.com" not in guide_html
+            for implementation_detail in (
+                "window.ethereum",
+                "WalletConnect",
+                "facilitator",
+                "服务端验证",
+            ):
+                assert implementation_detail not in guide_html
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+
+
 def test_http_order_access_and_x402_payment_headers():
     class Requirement:
         scheme = "exact"

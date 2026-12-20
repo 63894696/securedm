@@ -74,6 +74,10 @@ cargo run
 | `VOICE_X402_FACILITATOR_URL` | `https://x402.org/facilitator` | 测试网 facilitator；生产环境不得沿用 |
 | `VOICE_X402_PUBLIC_ORIGIN` | `https://www.babelspan.com` | 充值页的公开 origin；与实际支付 API 地址保持一致 |
 | `VOICE_X402_PAYER_ORDER_MAX` | `5` | 同一 payer 的 24 小时 x402 订单上限 |
+| `VOICE_X402_MCP_INTERNAL_TOKEN` | — | MCP 与门户共享的随机内部 API 令牌；必须仅由 loopback 调用，勿提交到仓库 |
+| `VOICE_X402_MCP_HOST` / `VOICE_X402_MCP_PORT` | `127.0.0.1` / `18822` | MCP 服务监听地址；只应绑定 loopback |
+| `VOICE_X402_MCP_PORTAL_URL` | `http://127.0.0.1:18821` | MCP 调用门户内部 API 的 loopback 地址 |
+| `VOICE_X402_MCP_PUBLIC_URL` | `https://www.babelspan.com/voice-pay/mcp` | MCP 客户端使用的外部地址 |
 | `WS_SIGNAL_PORT` / `WS_SIGNAL_PUBLIC_HOST` | `18810` / — | 语音信令端口与对外地址 |
 | `CHATROOM_PORT` / `CHATROOM_PUBLIC_HOST` | `18811` / — | 群聊中继端口与对外地址 |
 | `SECUREDM_ICE_SERVERS` | — | WebRTC ICE/TURN 服务器（JSON 数组，格式同 `RTCPeerConnection` 的 `iceServers`）；未设时仅用 Google STUN。配置文件 `securedm_network.json` 里的 `ice_servers` 同效。
@@ -86,13 +90,17 @@ cargo run
 
 ### 发码站与 x402 测试网
 
-默认不开放任何新充值。充值页不再展示微信/支付宝；旧支付方式的 API 下单也会拒绝。只在隔离的 Base Sepolia 测试环境配置 `VOICE_X402_ENABLED=1` 和测试网收款地址后，页面才显示 x402 钱包付款；页面使用官方 x402 TypeScript/Python SDK 和测试 facilitator。默认套餐测试标价为 `$0.15 / $0.45 / $1.40 USDC`，可在 `VOICE_PORTAL_CFG` 指向的配置文件中调整。历史订单仍保留管理员人工收尾能力。
+默认代码配置不开放任何新充值。充值页不再展示微信/支付宝；旧支付方式的 API 下单也会拒绝。当前只接入 Base Sepolia 测试网 USDC 的 EVM `exact` 方案；生产站现已开启这一测试网实验，其他网络和主网资产仍不支持。默认套餐测试标价为 `$0.15 / $0.45 / $1.40 USDC`，可在 `VOICE_PORTAL_CFG` 指向的配置文件中调整。其他 facilitator 宣告支持的网络/币种不等于 SecureDM 已接入，当前不能用于付款。用户指南由充值页链接提供，也可通过 `/voice-pay/guide` 访问。历史订单仍保留管理员人工收尾能力。
+
+测试币没有现金价值，实验语音额度不可提现或兑换现金；不得把测试网开关当作主网收款许可。用户操作、钱包安全、Base Sepolia 测试币获取和当前支持边界见[测试网实验说明](web_assets/voice_x402_guide.html)。
 
 用户的钱包只在本机签署 EIP-712/EIP-3009 授权，不向 SecureDM 提供助记词或私钥。兑换码在 facilitator 结算回执核验后发放；订单号不是领取凭证，查询和领取还需要独立的订单访问密钥。访问密钥只在创建时返回，页面临时保存在当前标签页会话并允许复制备份。`/api/order/paid` 仅提交用户声明，不会触发发码；旧自动发码设置已停用。
 
+兼容 x402 的 MCP 客户端可连接 `https://www.babelspan.com/voice-pay/mcp`。工具按当前启用套餐生成 `purchase_voice_<套餐 ID>`；另提供套餐查询、订单状态和兑换码查询。普通 MCP 客户端若不支持 x402 payment metadata，不能完成购买。服务端不持有用户钱包密钥；应使用逐笔人工批准的钱包。MCP 服务经 loopback 内部 API 调用门户，部署时必须为两项服务配置同一个随机 `VOICE_X402_MCP_INTERNAL_TOKEN`，并由 Nginx 阻断外部访问 `/voice-pay/api/internal/x402-mcp/`。
+
 语音时长按经过群成员状态与 Ed25519 签名校验的 `user_id` 归属，信令客户端提交的 `account` 不参与语音计费身份选择。服务端按连接计时，并在断线或切换房间时结算尚未到周期扣费点的尾段；额度耗尽后的只听宽限期不计费。
 
-**不要把测试网开关当作生产准入。** 本实现未配置地区合规分流，也未实现 Base 主网、退款或生产金库管理。公开启用任何虚拟资产支付前，必须先完成受信任的地区访问控制、法规审查、金库/密钥治理、退款与告警流程；本地或生产服务均未由本次代码改动自动启用/部署。
+**不要把测试网开关当作主网收费许可。** 本实现未配置地区合规分流，也未实现 Base 主网、退款或生产金库管理。当前公开服务仅开放 Base Sepolia 测试 USDC 实验；启用真实资产支付前，必须完成地区访问控制、法规审查、金库/密钥治理、退款与告警流程。
 
 构建前端钱包 bundle：
 
@@ -142,7 +150,8 @@ Web 端（`securedm_web.py` 内嵌 GroupE2E）、Python 客户端（`chatroom_cl
 - `e2e/`：本机多端点 / 跨进程 / 跨机协作回归（`run_baseline.py`、`securedm_*_collab.py`、`securedm_remote_peer.py` 等）。
   其中走 MCP 的那条腿需要外部宿主提供 `mcp_prisiragent_server`，裸 HTTP/RPC 腿只依赖本仓。
 - `deploy/`：Windows 便携包与安装包（`pack-securedm-*.ps1` + `securedm-setup.nsi`，需 NSIS 与已装好的运行树），
-  以及远端常驻 peer 的安装脚本（`install-securedm-remote-peer.ps1` / `.sh`、`securedm-remote-peer.service`）。
+  远端常驻 peer 的安装脚本，以及语音充值部署模板（`voice-code-portal-venv.override.conf`、
+  `voice-x402-mcp.service`、`voice-pay.conf`）。
 - 打包需要预编译的 `sqlcipher3`（cp312-win_amd64，PyPI 只有 sdist）：设 `SECUREDM_SQLCIPHER3_DIR`
   指向含 `sqlcipher3/` 的 site-packages，否则包里设聊天记录口令会 `ModuleNotFoundError`。
 

@@ -1,0 +1,25 @@
+[Unit]
+Description=SecureDM x402 voice payments MCP server
+After=network.target voice-code-portal.service
+Requires=voice-code-portal.service
+PartOf=voice-code-portal.service
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/opt/voice-code-portal
+EnvironmentFile=/etc/default/voice-code-portal
+Environment=VOICE_X402_MCP_HOST=127.0.0.1
+Environment=VOICE_X402_MCP_PORT=18822
+Environment=VOICE_X402_MCP_PORTAL_URL=http://127.0.0.1:18821
+Environment=VOICE_X402_MCP_PUBLIC_URL=https://www.babelspan.com/voice-pay/mcp
+Environment=PYTHONDONTWRITEBYTECODE=1
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ExecStart=/opt/voice-code-portal/.venv/bin/python /opt/voice-code-portal/voice_x402_mcp.py
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
