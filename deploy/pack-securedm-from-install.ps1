@@ -35,6 +35,8 @@ $Modules = @(
     "chatroom_client.py",
     "chatroom_relay.py",
     "ws_signal_server.py",
+    "relay_tokens.py",
+    "relay_ratelimit.py",
     "voice_billing.py",
     "simplex_tools.py",
     "simplex_files.py",
@@ -48,16 +50,19 @@ foreach ($m in $Modules) {
 }
 
 Write-Host "== staging from $Source"
-if (Test-Path $Out) { Remove-Item -Recurse -Force $Out }
+if (Test-Path -LiteralPath $Out) { Remove-Item -LiteralPath $Out -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
 Copy-Item -Path (Join-Path $Source "*") -Destination $Out -Recurse -Force
 
 # Drop build junk / previous uninstaller
-Get-ChildItem $Out -Recurse -Directory -Filter "__pycache__" -ErrorAction SilentlyContinue |
-    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
-Get-ChildItem $Out -Recurse -File -Include *.pyc, *.pyo -ErrorAction SilentlyContinue |
-    Remove-Item -Force -ErrorAction SilentlyContinue
-Remove-Item (Join-Path $Out "Uninstall.exe") -Force -ErrorAction SilentlyContinue
+foreach ($d in @(Get-ChildItem $Out -Recurse -Directory -Filter "__pycache__" -ErrorAction SilentlyContinue)) {
+    if (Test-Path -LiteralPath $d.FullName) { Remove-Item -LiteralPath $d.FullName -Recurse -Force -ErrorAction SilentlyContinue }
+}
+foreach ($f in @(Get-ChildItem $Out -Recurse -File -Include *.pyc, *.pyo -ErrorAction SilentlyContinue)) {
+    if (Test-Path -LiteralPath $f.FullName) { Remove-Item -LiteralPath $f.FullName -Force -ErrorAction SilentlyContinue }
+}
+$uninstaller = Join-Path $Out "Uninstall.exe"
+if (Test-Path -LiteralPath $uninstaller) { Remove-Item -LiteralPath $uninstaller -Force -ErrorAction SilentlyContinue }
 
 # Never ship local user data
 $dirty = @(Get-ChildItem $Out -Recurse -File -Include *.db, *.db-wal, *.db-shm, l4_token, chatroom_state*.json, *.log -ErrorAction SilentlyContinue)
@@ -67,6 +72,26 @@ if ($dirty.Count -gt 0) {
 
 Write-Host "== overlay newest modules"
 foreach ($m in $Modules) { Copy-Item (Join-Path $Repo $m) (Join-Path $Out $m) -Force }
+
+# 0.1.3 desktop shell built from the current Tauri source.
+$shellSrc = Join-Path $Repo "securedm-shell\src-tauri\target\release\securedm-shell.exe"
+if (-not (Test-Path -LiteralPath $shellSrc)) { throw "missing built desktop shell: $shellSrc" }
+Copy-Item -LiteralPath $shellSrc -Destination (Join-Path $Out "securedm-shell.exe") -Force
+
+# Precompiled SQLCipher3 (cp312-win_amd64) for chat-history passphrase support.
+$sqlcipherSrcRoot = $env:SECUREDM_SQLCIPHER3_DIR
+if ($sqlcipherSrcRoot) {
+    $cand = Join-Path $sqlcipherSrcRoot "sqlcipher3"
+    if (-not (Test-Path -LiteralPath (Join-Path $cand "__init__.py"))) { $cand = $sqlcipherSrcRoot }
+    if (Test-Path -LiteralPath (Join-Path $cand "__init__.py")) {
+        $sitePkgs = Join-Path $Out "runtime\python\Lib\site-packages"
+        Copy-Item -LiteralPath $cand -Destination $sitePkgs -Recurse -Force
+    } else {
+        Write-Warning "SECUREDM_SQLCIPHER3_DIR does not contain sqlcipher3; chat-history passphrase will not work in this package."
+    }
+} else {
+    Write-Warning "SECUREDM_SQLCIPHER3_DIR unset; chat-history passphrase will not work in this package."
+}
 
 # Docs: canonical open-api from deploy source
 if (Test-Path (Join-Path $Repo "deploy\mixin-open-api.md")) {
@@ -87,6 +112,7 @@ $Required = @(
     "runtime\python\Lib\site-packages\websockets",
     "runtime\python\Lib\site-packages\websocket",
     "runtime\python\Lib\site-packages\tzdata",
+    "runtime\python\Lib\site-packages\sqlcipher3\__init__.py",
     "libs\libsimplex.dll",
     "libs\libcrypto-3-x64.dll",
     "vendor\simplex_chat\__init__.py",
@@ -130,10 +156,12 @@ print('smoke_ok', websockets.__version__, 'websocket', websocket.__version__, 'c
 if ($LASTEXITCODE -ne 0) { throw "staged import smoke failed" }
 
 # Drop any bytecode cache the smoke run produced, then confirm tree is clean
-Get-ChildItem $Out -Recurse -Directory -Filter "__pycache__" -ErrorAction SilentlyContinue |
-    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
-Get-ChildItem $Out -Recurse -File -Include *.pyc, *.pyo -ErrorAction SilentlyContinue |
-    Remove-Item -Force -ErrorAction SilentlyContinue
+foreach ($d in @(Get-ChildItem $Out -Recurse -Directory -Filter "__pycache__" -ErrorAction SilentlyContinue)) {
+    if (Test-Path -LiteralPath $d.FullName) { Remove-Item -LiteralPath $d.FullName -Recurse -Force -ErrorAction SilentlyContinue }
+}
+foreach ($f in @(Get-ChildItem $Out -Recurse -File -Include *.pyc, *.pyo -ErrorAction SilentlyContinue)) {
+    if (Test-Path -LiteralPath $f.FullName) { Remove-Item -LiteralPath $f.FullName -Force -ErrorAction SilentlyContinue }
+}
 $leftover = @(Get-ChildItem $Out -Recurse -File -Include *.pyc, *.pyo -ErrorAction SilentlyContinue)
 if ($leftover.Count -gt 0) { throw "bytecode still staged: $($leftover.Count) files" }
 
@@ -145,7 +173,7 @@ if (-not $Version) {
 Set-Content -Encoding ASCII -Path (Join-Path $Out "VERSION.txt") -Value $Version
 
 Write-Host "== zip"
-if (Test-Path $Zip) { Remove-Item -Force $Zip }
+if (Test-Path -LiteralPath $Zip) { Remove-Item -LiteralPath $Zip -Force }
 # Windows bsdtar only (Git Bash tar cannot handle C:\ paths); else Compress-Archive
 $tar = Join-Path $env:SystemRoot "System32\tar.exe"
 if (Test-Path $tar) {
@@ -161,7 +189,8 @@ if (Test-Path $tar) {
 
 Write-Host "== NSIS installer"
 if (-not (Test-Path $Nsis)) { throw "makensis not found: $Nsis" }
-if (Test-Path $SetupTmp) { Remove-Item -Force $SetupTmp }
+if (Test-Path -LiteralPath $SetupOut) { Remove-Item -LiteralPath $SetupOut -Force }
+if (Test-Path -LiteralPath $SetupTmp) { Remove-Item -LiteralPath $SetupTmp -Force }
 & $Nsis /V2 "/DVERSION=$Version" "/DOUT_DIR=$Out" "/DSETUP_OUT=$SetupTmp" $Nsi
 if ($LASTEXITCODE -ne 0) { throw "NSIS build failed" }
 if (-not (Test-Path $SetupTmp)) { throw "setup exe missing after NSIS" }

@@ -43,7 +43,7 @@ if (-not (Test-Path $GetPip)) {
 }
 
 Stop-LockedShell
-if (Test-Path $Out) { Remove-Item -Recurse -Force $Out }
+if (Test-Path -LiteralPath $Out) { Remove-Item -LiteralPath $Out -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
 New-Item -ItemType Directory -Force -Path (Join-Path $Out "icons") | Out-Null
 New-Item -ItemType Directory -Force -Path (Join-Path $Out "libs") | Out-Null
@@ -61,6 +61,8 @@ $pyFiles = @(
     "chatroom_client.py",
     "ws_signal_server.py",
     "chatroom_relay.py",
+    "relay_tokens.py",
+    "relay_ratelimit.py",
     "voice_billing.py",
     "simplex_tools.py",
     "simplex_files.py",
@@ -88,7 +90,10 @@ Copy-Item (Join-Path $LibsSrc "*") (Join-Path $Out "libs") -Force
 $vendorDst = Join-Path $Out "vendor\simplex_chat"
 New-Item -ItemType Directory -Force -Path $vendorDst | Out-Null
 Copy-Item -Path (Join-Path $SimplexChatSrc "*") -Destination $vendorDst -Recurse -Force
-Get-ChildItem $vendorDst -Recurse -Directory -Filter "__pycache__" | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+$vendorPyCache = Join-Path $vendorDst "__pycache__"
+if (Test-Path -LiteralPath $vendorPyCache) {
+    Remove-Item -LiteralPath $vendorPyCache -Recurse -Force -ErrorAction SilentlyContinue
+}
 
 # Embeddable Python
 $PyDir = Join-Path $Out "runtime\python"
@@ -139,7 +144,10 @@ if (-not (Test-Path (Join-Path $SqlcipherDst "__init__.py"))) {
         Write-Warning "sqlcipher3 not bundled: set SECUREDM_SQLCIPHER3_DIR to a site-packages dir containing sqlcipher3 (cp312-win_amd64). Chat-history password will fail in this package."
     }
 }
-Remove-Item (Join-Path $SqlcipherDst "__pycache__") -Recurse -Force -ErrorAction SilentlyContinue
+$sqlcipherPyCache = Join-Path $SqlcipherDst "__pycache__"
+if (Test-Path -LiteralPath $sqlcipherPyCache) {
+    Remove-Item -LiteralPath $sqlcipherPyCache -Recurse -Force -ErrorAction SilentlyContinue
+}
 
 # Smoke: import chain（-s 禁用户 site，避免本机 Roaming\Python 假绿）
 $env:SIMPLEX_LIBS_DIR = (Join-Path $Out "libs")
@@ -327,7 +335,7 @@ if ($dirty.Count -gt 0) {
 }
 
 $Zip = Join-Path $Root "dist\securedm-win.zip"
-if (Test-Path $Zip) { Remove-Item -Force $Zip }
+if (Test-Path -LiteralPath $Zip) { Remove-Item -LiteralPath $Zip -Force }
 # 必须用 Windows 自带 bsdtar：PATH 里的 Git Bash tar 是 GNU tar，会把 "D:\\..."
 # 当成远程主机（tar: Cannot connect to D: resolve failed），zip 静默缺包。
 $tar = Join-Path $env:SystemRoot "System32\tar.exe"
