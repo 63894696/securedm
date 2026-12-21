@@ -22,6 +22,10 @@ def _load(name: str, fname: str, env: dict[str, str] | None = None):
     td = tempfile.mkdtemp(prefix="scheme1_")
     for k, v in (env or {}).items():
         os.environ[k] = v
+    # 全量 pytest 会先导入所有测试模块；清掉中继与其依赖的模块缓存，
+    # 避免前一个测试加载的 relay_tokens / relay_ratelimit 全局状态串到本测试。
+    for dep in ("relay_tokens", "relay_ratelimit"):
+        sys.modules.pop(dep, None)
     spec = importlib.util.spec_from_file_location(name, ROOT / fname)
     mod = importlib.util.module_from_spec(spec)
     assert spec.loader is not None

@@ -115,8 +115,14 @@ section[hidden]{display:none}
     <p>这是正常的关闭状态。不要转账，也不要通过其他地址尝试付款。</p>
     <h3>钱包没有 Base Sepolia 网络或测试 USDC</h3>
     <p>仅使用上方官方文档和 faucet。不要桥接主网资产；钱包自动添加网络时仍须核对 Chain ID。</p>
+    <h3>页面提示需要 MetaMask，或检测不到钱包</h3>
+    <p>充值页使用当前浏览器注入的 EVM 钱包接口。请在同一浏览器配置文件启用兼容的钱包扩展（如 Bitget Wallet 或 MetaMask）并刷新；只在其他浏览器安装扩展，或仅有手机钱包，不会让此页面自动检测到钱包。不要安装陌生插件，也不要输入助记词。</p>
+    <h3>水龙头要求先有 0.001 ETH</h3>
+    <p>这是该水龙头自己的资格规则，并非 Base Sepolia 网络要求。不要购买或转入主网 ETH 来满足它；请找可信的其他 Base Sepolia 测试币渠道。Electrum 的 Bitcoin 测试币不能用于 Base Sepolia。作为收款方的钱包无需预先有币；付款方需要 Base Sepolia 测试 USDC。</p>
     <h3>钱包提示网络或代币不受支持</h3>
     <p>停止操作并取消签名。不要尝试更换到另一个网络，也不要用相似名称的代币代替。</p>
+    <h3>页面显示等待或结算中</h3>
+    <p>提示文字本身不代表付款已完成。先在钱包中核对 Base Sepolia、测试 USDC、金额和收款地址；余额不足时取消。保留原订单并查询状态，不要重复点击或创建多个订单。不要公开订单访问密钥。</p>
     <h3>付款后状态仍未更新</h3>
     <p>先用订单号和私密访问密钥查询。不要公开访问密钥；联系支持时只提供必要的订单信息，不要发送助记词、私钥或钱包截图中的敏感内容。</p>
 
@@ -198,8 +204,14 @@ section[hidden]{display:none}
     <p>That is the intended closed state. Do not transfer funds or try another address.</p>
     <h3>The wallet has no Base Sepolia network or test USDC</h3>
     <p>Use only the official documentation and faucets above. Do not bridge mainnet funds. Verify the Chain ID even if the wallet adds the network automatically.</p>
+    <h3>The page cannot detect a wallet</h3>
+    <p>The top-up page uses an EVM provider injected into the current browser. Enable a compatible wallet extension, such as Bitget Wallet or MetaMask, in the same browser profile and refresh. An extension installed in another browser, or a phone wallet alone, will not automatically appear on this page. Do not install unfamiliar extensions or enter your seed phrase.</p>
+    <h3>A faucet requires 0.001 ETH first</h3>
+    <p>That is the faucet operator's eligibility rule, not a Base Sepolia network requirement. Do not buy or send mainnet ETH to meet it; use another trusted source of Base Sepolia test tokens. Electrum Bitcoin test tokens cannot be used on Base Sepolia. A receiving wallet needs no balance, but the payer needs Base Sepolia test USDC.</p>
     <h3>The wallet says the network or token is unsupported</h3>
     <p>Stop and cancel the signature. Do not switch to another network or substitute a similarly named token.</p>
+    <h3>The page says waiting or settling</h3>
+    <p>That message alone does not mean payment completed. Check Base Sepolia, test USDC, amount, and recipient in the wallet; cancel if the wallet has insufficient test USDC. Keep and check the existing order instead of clicking again or creating duplicates. Do not publish the private order access key.</p>
     <h3>The payment status has not updated</h3>
     <p>Check using the order ID and private access key. Do not publish the access key. When contacting support, share only necessary order details and never send a seed phrase, private key, or sensitive wallet screenshots.</p>
 

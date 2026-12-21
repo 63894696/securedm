@@ -39,7 +39,7 @@ async function ensureBaseSepolia(provider) {
 export async function pay({ url, accessSecret, body, maxAmount }) {
   const provider = window.ethereum;
   if (!provider || typeof provider.request !== "function") {
-    throw new Error("An EVM wallet such as MetaMask is required.");
+    throw new Error("No browser EVM wallet was detected. Enable a compatible wallet extension, such as Bitget Wallet or MetaMask.");
   }
 
   const accounts = await provider.request({ method: "eth_requestAccounts" });

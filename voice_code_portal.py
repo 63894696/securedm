@@ -70,6 +70,14 @@ _X402_GATEWAY: Any = None
 _X402_GATEWAY_LOCK = threading.Lock()
 
 
+def _x402_client_asset_path() -> Path | None:
+    for directory in (ASSETS, _HERE / "assets", _HERE / "web_assets"):
+        candidate = directory / "voice_x402.js"
+        if candidate.is_file():
+            return candidate
+    return None
+
+
 def _env_truthy(name: str, default: str = "0") -> bool:
     return (os.environ.get(name, default) or default).strip().lower() in ("1", "true", "yes", "on")
 
@@ -1234,6 +1242,7 @@ const UI={
     lookupSecretPh:'订单访问密钥',x402Label:'USDC · Base Sepolia 测试网',
     walletPay:'Base Sepolia 测试网付款',
     x402Pay:'连接钱包并支付 USDC（测试网）',x402Unavailable:'x402 钱包脚本未加载，请刷新后重试',
+    x402Starting:'正在等待钱包处理支付请求。请核对 Base Sepolia、测试 USDC 和金额；未确认前不要重复点击。',
     x402Pending:'x402 正在结算，请稍后查询',x402PriceMissing:'套餐未配置 USDC 测试网价格',
     legacyClosed:'该历史订单使用的支付方式已停用，请勿付款。请联系支持处理。',
     legacyPending:'这是旧支付方式的历史订单，请勿再次付款；已付款订单将由管理员收尾。',
@@ -1261,6 +1270,7 @@ const UI={
     lookupSecretPh:'Order access key',x402Label:'USDC · Base Sepolia testnet',
     walletPay:'Base Sepolia testnet payment',
     x402Pay:'Connect wallet and pay USDC (testnet)',x402Unavailable:'Wallet client is unavailable; refresh and try again',
+    x402Starting:'Waiting for the wallet payment request. Check Base Sepolia, test USDC, and the amount; do not click again while it is pending.',
     x402Pending:'x402 settlement is pending. Check the order again shortly.',
     x402PriceMissing:'This package has no configured USDC testnet price',
     legacyClosed:'This historical order uses a retired payment method. Do not pay; contact support.',
@@ -1485,7 +1495,7 @@ document.getElementById('btnX402').onclick=async()=>{
   if(!pkg||!pkg.price_usdc){ show(esc(t('x402PriceMissing')),false); return; }
   const button=document.getElementById('btnX402');
   button.disabled=true;
-  show(esc(t('x402Pending')),null);
+  show(esc(t('x402Starting')),null);
   try{
     const response=await window.SecureDMX402.pay({
       url:BASE+'api/topup/orders/'+encodeURIComponent(orderId)+'/pay',
@@ -1836,12 +1846,15 @@ class Handler(BaseHTTPRequestHandler):
             base = os.environ.get("VOICE_PORTAL_PUBLIC_BASE", "/").strip() or "/"
             if not base.endswith("/"):
                 base += "/"
+            x402_enabled = voice_x402.enabled()
+            x402_asset = _x402_client_asset_path() if x402_enabled else None
+            x402_asset_version = str(x402_asset.stat().st_mtime_ns) if x402_asset else "missing"
             page = (
                 _PAGE.replace("__BASE__", json.dumps(base))
                 .replace(
                     "__X402_SCRIPT__",
-                    f'<script src="{urllib.parse.quote(base, safe="/")}assets/voice_x402.js" defer></script>'
-                    if voice_x402.enabled()
+                    f'<script src="{urllib.parse.quote(base, safe="/")}assets/voice_x402.js?v={x402_asset_version}" defer></script>'
+                    if x402_enabled
                     else "",
                 )
                 .replace("__CFG__", json.dumps({
@@ -1853,7 +1866,7 @@ class Handler(BaseHTTPRequestHandler):
                     "promo_html_en": cfg.get("promo_html_en") or _default_promo_html("en"),
                     "packages": cfg.get("packages") or [],
                     "pay_methods": [],
-                    "x402_enabled": voice_x402.enabled(),
+                    "x402_enabled": x402_enabled,
                     "auto_approve": get_auto_approve_settings(),
                 }, ensure_ascii=False))
             )
@@ -1895,8 +1908,8 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_response(404)
                     self.end_headers()
                     return
-                fp = _HERE / "web_assets" / name
-                if not fp.is_file():
+                fp = _x402_client_asset_path()
+                if fp is None:
                     return self._json({"ok": False, "error": "x402_client_asset_missing"}, 503)
                 data = fp.read_bytes()
                 self.send_response(200)

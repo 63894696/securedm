@@ -390,6 +390,43 @@ def test_mcp_internal_api_requires_loopback_token():
             thread.join(timeout=2)
 
 
+def test_x402_bundle_is_served_from_configured_assets_directory():
+    with tempfile.TemporaryDirectory() as td:
+        cfgp = Path(td) / "portal.json"
+        cfgp.write_text(json.dumps({"packages": [], "pay_methods": []}), encoding="utf-8")
+        app_dir = Path(td) / "app"
+        asset_dir = app_dir / "assets"
+        asset_dir.mkdir(parents=True)
+        bundle = b"window.SecureDMX402={pay:function(){}};"
+        (asset_dir / "voice_x402.js").write_bytes(bundle)
+        configured_assets = Path(td) / "configured-assets"
+        configured_assets.mkdir()
+        vcp = _load_env("_vcp_x402_asset", "voice_code_portal.py", {
+            "VOICE_PORTAL_CFG": str(cfgp), "VOICE_PORTAL_ORDERS": str(Path(td) / "orders.json"),
+            "VOICE_PORTAL_ASSETS": str(configured_assets),
+            "VOICE_PORTAL_PUBLIC_BASE": "/",
+            "VOICE_BILLING_PATH": str(Path(td) / "billing.json"),
+            "VOICE_BILLING_AUDIT": str(Path(td) / "audit.jsonl"),
+            "VOICE_BILLING_ENABLED": "0", "VOICE_X402_ENABLED": "1",
+            "VOICE_X402_PAY_TO": "0x0000000000000000000000000000000000000003",
+        })
+        vcp._HERE = app_dir
+        server = ThreadingHTTPServer(("127.0.0.1", 0), vcp.Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        base = "http://127.0.0.1:%s/" % server.server_address[1]
+        try:
+            page = urllib.request.urlopen(base).read().decode("utf-8")
+            assert 'src="/assets/voice_x402.js?v=' in page
+            response = urllib.request.urlopen(base + "assets/voice_x402.js")
+            assert response.headers["Content-Type"] == "application/javascript; charset=utf-8"
+            assert response.read() == bundle
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+
+
 def test_testnet_guide_is_available_while_payments_are_disabled():
     with tempfile.TemporaryDirectory() as td:
         cfgp = Path(td) / "portal.json"
