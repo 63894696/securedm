@@ -83,7 +83,14 @@ def simplex_setup(display_name: str = "prisiragent",
     except Exception as e:  # noqa: BLE001
         msg = repr(e)
         # 失败可诊断:把常见根因映射成可操作的线索
-        if "libsimplex" in msg or "Unsupported platform" in msg:
+        if "WSAEACCES" in msg or "10013" in msg or "socket.connect" in msg.lower() and "permission denied" in msg.lower():
+            diag = (
+                "本机出站连接被系统策略拒绝(WSAEACCES/10013),不是 SMP 服务器故障。"
+                "检查 VPN 的 Kill Switch / 分流规则、Windows 防火墙出站规则、代理或安全软件,"
+                "并确认 smp.babelspan.com / xftp.babelspan.com 可直连。"
+                f"原始错误:{msg}"
+            )
+        elif "libsimplex" in msg or "Unsupported platform" in msg:
             diag = "libsimplex.dll 缺失或平台不支持。检查 %LOCALAPPDATA%/simplex-chat 缓存;首次需联网下载。"
         elif "timed out" in msg.lower() or "超时" in msg:
             diag = "初始化超时。可能是 SMP 服务器不可达 — 用 simplex_server_status 查服务器,或确认网络/代理。"
@@ -145,11 +152,19 @@ def simplex_create_invitation() -> dict[str, Any]:
         packed = rt.create_invitation()
     except Exception as e:  # noqa: BLE001
         msg = repr(e)
-        diag = (
-            "生成邀请失败。最常见根因 = 与 SMP 服务器的通信未建立。"
-            "用 simplex_server_status 查服务器可达性;确认 /smp 已指向可达服务器。"
-            f"原始错误:{msg}"
-        )
+        if "WSAEACCES" in msg or "10013" in msg or "socket.connect" in msg.lower() and "permission denied" in msg.lower():
+            diag = (
+                "本机出站连接被系统策略拒绝(WSAEACCES/10013),不是 SMP 服务器故障。"
+                "检查 VPN 的 Kill Switch / 分流规则、Windows 防火墙出站规则、代理或安全软件,"
+                "并确认 smp.babelspan.com / xftp.babelspan.com 可直连。"
+                f"原始错误:{msg}"
+            )
+        else:
+            diag = (
+                "生成邀请失败。最常见根因 = 与 SMP 服务器的通信未建立。"
+                "用 simplex_server_status 查服务器可达性;确认 /smp 已指向可达服务器。"
+                f"原始错误:{msg}"
+            )
         return _err("生成关联邀请失败", diag)
     if isinstance(packed, dict):
         link = (packed.get("link") or packed.get("full_link") or packed.get("short_link") or "").strip()

@@ -1857,7 +1857,7 @@ def api_group_unmute(room: str, target: str, name: str = "", invite: str = "") -
 
 
 def api_group_set_invite(room: str, invite_key: str, name: str = "", join_invite: str = "") -> dict[str, Any]:
-    """群主设置/更换入门密钥。"""
+    """群主设置/更换进群密码。"""
     return _group_oneshot(
         room, name or DM_IDENTITY, invite=join_invite,
         admin_action="set-invite", admin_invite=str(invite_key or "")[:128], leave=True,
@@ -7101,12 +7101,12 @@ _PAGE = r"""<!DOCTYPE html>
 </div>
 <div id="inviteModal"><div class="box"><b id="inviteTitle">一次性邀请链接</b><div style="font-size:12px;color:var(--dim);margin:6px 0" id="inviteDesc">发给对方,在其 SimpleX/SecureDM 里"通过链接连接"接受即建立 E2E 联系</div><div style="display:flex;gap:14px;font-size:12.5px;color:var(--dim);margin-bottom:8px;flex-wrap:wrap"><label style="display:flex;align-items:center;gap:4px;cursor:pointer"><input type="radio" name="invKind" value="once" checked onchange="genInvite()">一次性(私聊)</label><label style="display:flex;align-items:center;gap:4px;cursor:pointer"><input type="radio" name="invKind" value="anon" onchange="genInvite()">匿名一次性</label><label style="display:flex;align-items:center;gap:4px;cursor:pointer"><input type="radio" name="invKind" value="long" onchange="genInvite()">长期有效(公共二维码)</label></div><textarea id="inviteLink" readonly></textarea><div style="display:flex;justify-content:center;margin:10px 0"><canvas id="inviteQr" width="240" height="240" style="background:#fff;border-radius:8px;padding:6px"></canvas></div><div id="inviteQrMsg" style="display:none;font-size:12px;color:var(--warn);text-align:center;margin-bottom:8px">链接过长,请复制粘贴</div><button onclick="copyInvite()">复制</button> <button onclick="closeInvite()">关闭</button></div></div>
 <div id="acceptModal"><div class="box"><b>添加联系人</b><div style="font-size:12px;color:var(--dim);margin:6px 0">粘贴对方发给你的一次性邀请链接(对方点「+ 邀请」生成的)</div><textarea id="acceptLink" placeholder="粘贴邀请链接,例如 simplex://… 或 https://simplex.chat/invitation#…"></textarea><button id="acceptGoBtn" onclick="doAccept()">连接</button> <button onclick="closeAccept()" style="background:var(--soft);color:var(--soft-ink)">取消</button></div></div>
-<div id="groupModal"><div class="box"><b>群聊</b><div style="font-size:12px;color:var(--dim);margin:6px 0">填群名和昵称即可；也可粘贴邀请链接（mixin://g/群名#k=密钥）。每群最多 <b id="groupMaxHint">30</b> 人；有人在时后进可拉历史；<b>全员离开后消息会清空</b>。</div>
+<div id="groupModal"><div class="box"><b>群聊</b><div style="font-size:12px;color:var(--dim);margin:6px 0">填群名和昵称即可；也可粘贴邀请链接（mixin://g/群名#k=进群密码）。每群最多 <b id="groupMaxHint">30</b> 人；有人在时后进可拉历史；<b>全员离开后消息会清空</b>。</div>
   <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px">
-    <input id="groupLinkPaste" placeholder="粘贴邀请链接（可选，自动拆出群名与密钥）" style="background:#fff;border:1px solid var(--line);border-radius:8px;padding:8px;font-size:13px" oninput="parseGroupInvitePaste()">
+    <input id="groupLinkPaste" placeholder="粘贴邀请链接（可选，自动拆出群名与密码）" style="background:#fff;border:1px solid var(--line);border-radius:8px;padding:8px;font-size:13px" oninput="parseGroupInvitePaste()">
     <input id="groupRoom" placeholder="群名(如 lobby，最多32字)" value="lobby" maxlength="32" style="background:#fff;border:1px solid var(--line);border-radius:8px;padding:8px;font-size:13px">
     <input id="groupName" placeholder="你在群里的显示名(最多24字)" maxlength="24" style="background:#fff;border:1px solid var(--line);border-radius:8px;padding:8px;font-size:13px">
-    <input id="groupInvite" placeholder="入门密钥(可选；留空=无密码，最多64字)" maxlength="64" style="background:#fff;border:1px solid var(--line);border-radius:8px;padding:8px;font-size:13px">
+    <input id="groupInvite" placeholder="进群密码(可选；留空=无密码，最多64字)" maxlength="64" style="background:#fff;border:1px solid var(--line);border-radius:8px;padding:8px;font-size:13px">
   </div>
   <div id="groupMsg" style="font-size:12px;color:var(--dim);margin-top:6px;min-height:16px"></div>
   <button onclick="joinGroupFromModal()">进入群聊</button>
@@ -7169,13 +7169,13 @@ _PAGE = r"""<!DOCTYPE html>
       </div>
     </div>
     <div id="gOwnerTools" style="display:none;margin-top:12px;padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--soft)">
-      <div style="font-size:12px;color:var(--dim);margin-bottom:6px">群主 · 入门密码（新群自动生成，可改） <span id="gInviteState"></span></div>
+      <div style="font-size:12px;color:var(--dim);margin-bottom:6px">群主 · 进群密码（新群自动生成，可改） <span id="gInviteState"></span></div>
       <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
-        <input id="gInviteKey" placeholder="入门密码(清空后点保存=取消密码)" maxlength="64" style="flex:1;min-width:120px;background:#fff;border:1px solid var(--line);border-radius:6px;padding:6px 8px;font-size:12px">
+        <input id="gInviteKey" placeholder="进群密码(清空后点保存=取消密码)" maxlength="64" style="flex:1;min-width:120px;background:#fff;border:1px solid var(--line);border-radius:6px;padding:6px 8px;font-size:12px">
         <button type="button" onclick="groupSetInvite()" style="font-size:12px;padding:5px 10px;border-radius:6px;border:none;background:var(--acc);color:#fff;cursor:pointer">保存密码</button>
         <button type="button" onclick="copyGroupInviteLink()" style="font-size:12px;padding:5px 10px;border-radius:6px;border:1px solid var(--copper);color:var(--copper);background:#fff;cursor:pointer">复制邀请链接</button>
       </div>
-      <div id="gInviteLinkHint" style="font-size:11px;color:var(--dim);margin-top:6px;line-height:1.4;word-break:break-all">新群会自动生成入门密码并填在上面。① 保持密码：点「复制邀请链接」发给对方，对方粘贴链接即可进群（只输群名进不来）；同一链接可发多人。改口令则编辑后点「保存密码」，旧链接随即失效（现有成员不受影响，仍可正常重连）。② 变回开放群：清空输入框再点「保存密码」，之后对方直接输入群名就能进，无需发链接（开放期间任何知道群名的人都能进）。③ 踢出即封禁（被踢者不能再进），可在下方「已踢出/封禁」名单解封。</div>
+      <div id="gInviteLinkHint" style="font-size:11px;color:var(--dim);margin-top:6px;line-height:1.4;word-break:break-all">新群会自动生成进群密码并填在上面。① 保持密码：点「复制邀请链接」发给对方，对方粘贴链接即可进群（只输群名进不来）；同一链接可发多人。改口令则编辑后点「保存密码」，旧链接随即失效（现有成员不受影响，仍可正常重连）。② 变回开放群：清空输入框再点「保存密码」，之后对方直接输入群名就能进，无需发链接（开放期间任何知道群名的人都能进）。③ 踢出即封禁（被踢者不能再进），可在下方「已踢出/封禁」名单解封。</div>
     </div>
     <div style="margin-top:12px;font-size:11px;font-weight:600;color:var(--dim)">在场成员</div>
     <div id="gMemList" style="margin-top:4px"></div>
@@ -8412,7 +8412,7 @@ function parseGroupInvitePaste(){
   if(roomEl) roomEl.value=p.room;
   if(invEl) invEl.value=p.key||'';
   const msg=document.getElementById('groupMsg');
-  if(msg){msg.style.color='var(--ok)';msg.textContent=p.key?'已解析群与入门密钥':'已解析群（开放群）';}
+  if(msg){msg.style.color='var(--ok)';msg.textContent=p.key?'已解析群与进群密码':'已解析群（开放群）';}
 }
 function loadRoomInviteKeys(){try{return JSON.parse(localStorage.getItem('chatroom_invite_keys')||'{}');}catch(e){return{};}}
 function saveRoomInviteKey(room,key){
@@ -9004,7 +9004,7 @@ function groupSetInvite(){
   const key=_clipStr(((document.getElementById('gInviteKey')||{}).value||'').trim(), GROUP_LIMITS.invite);
   const el=document.getElementById('gInviteKey'); if(el) el.value=key;
   if(!key && gState.hasInvite){
-    if(!confirm('清空密码并保存后，任何人都能用群名进入。确定取消入门密码？'))return;
+    if(!confirm('清空密码并保存后，任何人都能用群名进入。确定取消进群密码？'))return;
   }
   gState.inviteKey=key;
   saveRoomInviteKey(gState.room, key);
@@ -9018,7 +9018,7 @@ async function copyGroupInviteLink(){
   if(!key) key=(loadRoomInviteKeys()[room]||'').trim();
   if(!key) key=((document.getElementById('gInviteKey')||{}).value||'').trim();
   if(gState.hasInvite && !key){
-    alert('本群已设入门密钥，但本机未记住密钥明文。请在上方输入框填入当前密钥后再复制（或重新保存一次）。');
+    alert('本群已设进群密码，但本机未记住密码明文。请在上方输入框填入当前密码后再复制（或重新保存一次）。');
     return;
   }
   const link=buildGroupInviteLink(room, key);
@@ -9570,7 +9570,7 @@ function sessionClaimLeadership(){
   gState.replaced=false;
   gState._replacedTold=false;
   gState.joinBurst=0;
-  // 令牌/入门密钥失败后用户显式接管=重试入口,清掉失败锁
+  // 令牌/进群密码失败后用户显式接管=重试入口,清掉失败锁
   gState.authFailed=false;
   gState._authErrTold=false;
   gState._inviteErrTold=false;
@@ -9652,7 +9652,7 @@ function connectGroupWs(){
       if(xpub) join.e2e_x25519_sig=await groupSign({type:'e2e-key',room:room,user_id:gState.id.user_id,x25519:xpub});
     }catch(e){ console.warn('join e2e-key sig failed', e); }
     try{
-      // 重连/刷新后仍用本机记住的最新入门密码(群主改密码不把现有成员锁在外面;服务端对已在群成员也豁免 invite)
+      // 重连/刷新后仍用本机记住的最新进群密码(群主改密码不把现有成员锁在外面;服务端对已在群成员也豁免 invite)
       const _invStored=(loadRoomInviteKeys()[room]||'').trim();
       const _inv=_clipStr(gState.pendingInvite||_invStored||gState.inviteKey, GROUP_LIMITS.invite);
       if(_inv) join.invite=_inv;
@@ -9682,7 +9682,7 @@ function connectGroupWs(){
       if(!gState.inviteKey) gState.inviteKey=(loadRoomInviteKeys()[gState.room]||'');
       if(gState.pendingInvite){gState.inviteKey=gState.pendingInvite;saveRoomInviteKey(gState.room,gState.pendingInvite);gState.pendingInvite='';}
       // 方案1：服务端为首入者(群主)下发新群 invite 明文，自动记住，
-      // 这样群主点「复制邀请链接」即可带码发出，无需手填入门密钥。
+      // 这样群主点「复制邀请链接」即可带码发出，无需手填进群密码。
       if(msg.invite){
         gState.inviteKey=msg.invite;
         saveRoomInviteKey(gState.room, msg.invite);
@@ -9702,7 +9702,7 @@ function connectGroupWs(){
         const needKey=!!gState.hasInvite;
         const joinLine=en
           ?('Joined '+gState.room+' · '+n+(n===1?' member':' members')+(own?' · you are owner':'')+(needKey?' · entry key required':''))
-          :('已加入 '+gState.room+' · '+n+' 人'+(own?' · 你是群主':'')+(needKey?' · 需入门密钥':''));
+          :('已加入 '+gState.room+' · '+n+' 人'+(own?' · 你是群主':'')+(needKey?' · 需进群密码':''));
         appendGroupSys(joinLine);
         gState.announcedJoin=true;
       }
@@ -9756,7 +9756,7 @@ function connectGroupWs(){
       }
     }else if(msg.type==='invite-set'||msg.type==='invite-revoked'||msg.type==='invite-updated'){
       gState.hasInvite=!!msg.has_invite;
-      appendGroupSys(gState.hasInvite?'群主已设置入门密码':'群主已取消入门密码');
+      appendGroupSys(gState.hasInvite?'群主已设置进群密码':'群主已取消进群密码');
       if(gState.uiBound) renderGroupMembers();
     }else if(msg.type==='banned-updated'){
       gState.banned=Array.isArray(msg.banned)?msg.banned:[];
@@ -9841,10 +9841,10 @@ function connectGroupWs(){
       if(msg.error==='invite-required'){
         gState.authFailed=true;
         clearTimeout(gState.reconnectTimer);
-        setCtx('群 · '+(gState.room||'')+' · 需要入门密钥');
+        setCtx('群 · '+(gState.room||'')+' · 需要进群密码');
         if(!gState._inviteErrTold){
           gState._inviteErrTold=true;
-          appendGroupSys('此群需要入门密钥。请向群主索取邀请链接(含群与密钥)，粘贴到「+ 进群」的邀请链接框再进。');
+          appendGroupSys('此群需要进群密码。请向群主索取邀请链接(含群与密码)，粘贴到「+ 进群」的邀请链接框再进。');
         }
         return;
       }
@@ -10786,7 +10786,7 @@ const CG_STEPS=[
     id:'team',
     title:'人与人组队：公开约定 → 专事密群',
     blurb:'公共群聊天对齐后，跳进带密码的专事群执行。',
-    detail:'推荐流程：① 在开放/公共群里对齐目标与谁带哪家 Agent；② 群主在专事群设入门密码，点「复制邀请链接」（mixin://g/群#k=密钥）；③ 在公共群只贴链接或群名+口头约定，不贴敏感材料；④ 全员进密群后指定 closer，开始 @ 派活。专事群全员离开后历史会清空——重要结论请自行留存。',
+    detail:'推荐流程：① 在开放/公共群里对齐目标与谁带哪家 Agent；② 群主在专事群设进群密码，点「复制邀请链接」（mixin://g/群#k=进群密码）；③ 在公共群只贴链接或群名+口头约定，不贴敏感材料；④ 全员进密群后指定 closer，开始 @ 派活。专事群全员离开后历史会清空——重要结论请自行留存。',
     actionLabel:'打开加群 / 设密群',
     action:'open_group_team'
   }
@@ -10905,7 +10905,7 @@ async function cgDoAction(){
       if(msg){
         msg.style.color='var(--teal)';
         msg.textContent=act==='open_group_team'
-          ?'专事密群：填群名 → 设入门密钥 → 进入后在「成员」复制邀请链接发到公共群'
+          ?'专事密群：填群名 → 设进群密码 → 进入后在「成员」复制邀请链接发到公共群'
           :'进入目标群后，在输入框 @席位 派活；可在「成员」指定 closer';
       }
     }catch(e){}
