@@ -1134,11 +1134,12 @@ _PAGE = r"""<!DOCTYPE html>
 <title>__TITLE__</title>
 __X402_SCRIPT__
 <style>
-:root{--bg:#f4f1ea;--ink:#1c1917;--mut:#78716c;--line:#d6d3d1;--acc:#0f766e;--bad:#b91c1c;--card:#fffefb}
+:root{--bg:#f4f1ea;--ink:#1a2220;--mut:#5a6a66;--line:#d7e0dd;--acc:#0f766e;--bad:#b91c1c;--card:#fffefb}
 *{box-sizing:border-box}
 body{margin:0;font-family:"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;background:
-  radial-gradient(1200px 600px at 10% -10%,#dce8e4 0%,transparent 55%),
-  radial-gradient(900px 500px at 100% 0%,#e8dfd2 0%,transparent 50%),var(--bg);color:var(--ink)}
+  radial-gradient(900px 420px at 12% -10%,rgba(47,143,131,.16),transparent 55%),
+  radial-gradient(900px 500px at 100% 0%,rgba(201,138,75,.12),transparent 50%),
+  linear-gradient(180deg,#eef5f2,var(--bg) 42%,#e9efe9);color:var(--ink);min-height:100vh}
 main{max-width:720px;margin:0 auto;padding:28px 18px 48px}
 h1{font-size:1.55rem;margin:0 0 8px}
 .promo{margin:14px 0 18px;padding:16px 18px;border-radius:14px;border:1px solid rgba(15,118,110,.22);
@@ -1184,7 +1185,7 @@ button:disabled{opacity:.5;cursor:not-allowed}
   <section class="promo" id="promo"></section>
   <div class="warn" id="warn"></div>
   <p class="hint" style="margin:-6px 0 14px"><a id="guideLink" href="guide"></a></p>
-  <div style="font-size:13px;margin:0 0 12px"><a id="dlLink" href="https://dm.babelspan.com/" style="color:var(--acc);font-weight:600"></a><span id="dlHint" style="color:var(--mut)"></span></div>
+  <div style="font-size:13px;margin:0 0 12px"><a id="dlLink" href="https://dm.babelspan.com/downloads/securedm-setup-win.exe?v=0.1.3" style="color:var(--acc);font-weight:600"></a><span id="dlHint" style="color:var(--mut)"></span></div>
   <div id="webEntries" style="font-size:13px;margin:0 0 14px;display:flex;flex-wrap:wrap;gap:8px"></div>
   <div id="steps" style="font-size:13px;color:var(--mut)"></div>
   <div id="labPkg" style="margin-top:16px;font-size:13px;font-weight:600"></div>
@@ -1220,7 +1221,7 @@ const CFG=__CFG__;
 const BASE=__BASE__;
 const UI={
   zh:{
-    download:'打开密信网页入口', downloadHint:' · 浏览器即用，无需安装包',
+    download:'下载密信 Windows 客户端', downloadHint:' · 安装包自带运行时，会话保存在本机',
     guideLink:'测试网支付实验说明：钱包、测试币与安全注意事项',
     openPc:'电脑端打开', openPad:'平板端打开',
     steps:'①选择套餐 ②连接钱包并在 Base Sepolia 测试网付款 ③结算成功后领取语音兑换码',
@@ -1248,7 +1249,7 @@ const UI={
     legacyPending:'这是旧支付方式的历史订单，请勿再次付款；已付款订单将由管理员收尾。',
   },
   en:{
-    download:'Open SecureDM web entry', downloadHint:' · Browser only — no install package',
+    download:'Download SecureDM Windows client', downloadHint:' · Self-contained installer; chats stay on your PC',
     guideLink:'Testnet payment guide: wallets, test tokens, and safety',
     openPc:'Open on PC', openPad:'Open on tablet',
     steps:'1) Choose a package  2) Connect a wallet and pay on Base Sepolia testnet  3) Redeem voice credit after settlement',
