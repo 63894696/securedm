@@ -12,9 +12,9 @@ body{margin:0;background:var(--bg);color:var(--ink);min-height:100vh;font:16px/1
 main{max-width:900px;margin:0 auto;padding:24px 20px 56px}
 a{color:var(--accent);text-underline-offset:3px}
 nav{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:24px}
-.langbar{display:flex;gap:8px}
-button{font:inherit;padding:6px 12px;border:1px solid var(--line);border-radius:6px;background:#fff;color:var(--ink);cursor:pointer}
-button[aria-pressed="true"]{border-color:var(--accent);color:var(--accent)}
+.langbar{display:flex;justify-content:flex-end;gap:6px;margin:0 0 8px}
+.langbar button{margin:0;width:auto;padding:6px 12px;font-size:12px;font-weight:600;border-radius:999px;border:1px solid var(--line);background:#fff;color:var(--muted);cursor:pointer}
+.langbar button.on{background:var(--accent);border-color:var(--accent);color:#fff}
 h1{font-size:clamp(1.7rem,4vw,2.25rem);line-height:1.2;margin:0 0 12px}
 h2{font-size:1.25rem;line-height:1.35;margin:30px 0 10px}
 h3{font-size:1.05rem;margin:20px 0 8px}
@@ -41,7 +41,7 @@ section[hidden]{display:none}
   <nav aria-label="页面导航">
     <a href="__BASE__">返回语音充值页</a>
     <div class="langbar" aria-label="Language">
-      <button type="button" id="zhButton" aria-pressed="true" onclick="setLang('zh')">中文</button>
+      <button type="button" id="zhButton" class="on" aria-pressed="true" onclick="setLang('zh')">中文</button>
       <button type="button" id="enButton" aria-pressed="false" onclick="setLang('en')">English</button>
     </div>
   </nav>
@@ -230,6 +230,8 @@ function setLang(lang){
   document.documentElement.lang=english?'en':'zh-CN';
   document.getElementById('zhContent').hidden=english;
   document.getElementById('enContent').hidden=!english;
+  document.getElementById('zhButton').classList.toggle('on',!english);
+  document.getElementById('enButton').classList.toggle('on',english);
   document.getElementById('zhButton').setAttribute('aria-pressed',String(!english));
   document.getElementById('enButton').setAttribute('aria-pressed',String(english));
   document.title=english?'SecureDM x402 Testnet Experiment Guide':'SecureDM x402 测试网实验说明';

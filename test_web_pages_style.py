@@ -38,6 +38,16 @@ def test_dm_language_switch_uses_hidden_attribute():
     assert "https://dm.babelspan.com/voice-pay/" in s
 
 
+def test_guide_langbar_matches_voice_pay():
+    pay = _read("voice_code_portal.py")
+    guide = _read("web_assets/voice_x402_guide.html")
+    assert ".langbar{display:flex;justify-content:flex-end;gap:6px;margin:0 0 8px}" in pay
+    assert ".langbar{display:flex;justify-content:flex-end;gap:6px;margin:0 0 8px}" in guide
+    assert "border-radius:999px;border:1px solid var(--line);" in guide
+    assert 'class="on" aria-pressed="true"' in guide
+    assert "classList.toggle('on',!english)" in guide
+
+
 def test_portal_download_copy_and_mcp():
     s = _read("voice_code_portal.py")
     assert "下载密信 Windows 客户端" in s
