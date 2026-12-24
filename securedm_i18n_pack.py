@@ -40,6 +40,7 @@ EN: dict[str, str] = {
     "来信提醒与铃声": "Notifications & sound",
     "分级提醒：私信默认轻提示音；普通群默认只记未读不响；群内 @我 强提醒。内置音本地合成，不联网。": "Tiered alerts: DM plays a soft chime; ordinary groups show unread silently; @mentions get a strong alert. Built-in chime is generated locally, no network.",
     "内置提示音": "Built-in chime",
+    "全部静音（含 @我，仍计未读）": "Mute all (including @mentions; unread badges still count)",
     "系统通知显示消息正文（默认关，锁屏隐私）": "Show message text in system notifications (off by default for lock-screen privacy)",
     "普通群消息响": "Sound for ordinary group messages",
     "使用内置提示音（私信默认响，群默认不响）": "Using built-in chime (DM on, ordinary groups silent)",

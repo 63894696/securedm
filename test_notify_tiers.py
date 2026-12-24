@@ -28,6 +28,7 @@ def test_notify_defaults_privacy_and_builtin():
     assert cfg["dm"] is True
     assert cfg["group"] is False
     assert cfg["preview"] is False  # 锁屏/通知栏隐私红线
+    assert cfg["mute_all"] is False
 
 
 def test_builtin_chime_is_valid_local_wav():
@@ -44,13 +45,15 @@ def test_builtin_chime_is_valid_local_wav():
 def test_save_notify_cfg_accepts_preview_and_builtin(tmp_path, monkeypatch):
     web = _web()
     monkeypatch.setattr(web, "_NOTIFY_CFG_PATH", tmp_path / "notify_settings.json")
-    r = web.save_notify_cfg({"preview": True, "builtin": False})
+    r = web.save_notify_cfg({"preview": True, "builtin": False, "mute_all": True})
     assert r["ok"]
     cfg = web.load_notify_cfg()
     assert cfg["preview"] is True
     assert cfg["builtin"] is False
+    assert cfg["mute_all"] is True
+    assert "已全部静音" in r["diagnosable"]
     assert "通知正文默认隐藏" not in r["diagnosable"]
-    r2 = web.save_notify_cfg({"preview": False, "builtin": True})
+    r2 = web.save_notify_cfg({"preview": False, "builtin": True, "mute_all": False})
     assert r2["ok"]
     assert "通知正文默认隐藏" in r2["diagnosable"]
 
@@ -59,6 +62,9 @@ def test_p0_frontend_wiring():
     s = (ROOT / "securedm_web.py").read_text(encoding="utf-8").replace("\r\n", "\n")
     assert 'id="notifyBuiltin"' in s
     assert 'id="notifyPreview"' in s
+    assert 'id="notifyMuteAll"' in s
+    assert "if(_notifyCfg.mute_all)return;" in s
+    assert 'if(_notifyCfg.builtin!==false){' in s
     assert '"preview": False, # 系统通知是否显示消息正文' in s
     assert 'if path == "/dm/api/builtin_chime":' in s
     assert "function _isMentionMe(text){" in s

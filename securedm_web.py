@@ -303,6 +303,7 @@ def _notify_cfg_defaults() -> dict[str, Any]:
         "dm": True,       # 私信是否响
         "group": False,   # 普通群消息是否响（@我 另有强提醒，不受此限）
         "preview": False, # 系统通知是否显示消息正文（默认关：锁屏/通知栏隐私红线）
+        "mute_all": False,# 全部静音（含 @我 与系统通知；仍计未读角标）
     }
 
 
@@ -314,7 +315,7 @@ def load_notify_cfg() -> dict[str, Any]:
             if isinstance(raw, dict):
                 if "ringtone_path" in raw:
                     cfg["ringtone_path"] = str(raw.get("ringtone_path") or "").strip()
-                for k in ("builtin", "dm", "group", "preview"):
+                for k in ("builtin", "dm", "group", "preview", "mute_all"):
                     if k in raw:
                         cfg[k] = bool(raw[k])
     except Exception:  # noqa: BLE001
@@ -335,7 +336,7 @@ def save_notify_cfg(patch: dict[str, Any]) -> dict[str, Any]:
             cfg["ringtone_path"] = str(p.resolve())
         else:
             cfg["ringtone_path"] = ""
-    for k in ("builtin", "dm", "group", "preview"):
+    for k in ("builtin", "dm", "group", "preview", "mute_all"):
         if k in patch:
             cfg[k] = bool(patch[k])
     try:
@@ -344,7 +345,10 @@ def save_notify_cfg(patch: dict[str, Any]) -> dict[str, Any]:
     except Exception as e:  # noqa: BLE001
         return _err("save_failed", f"{type(e).__name__}: {e}")
     note = "已保存提醒设置。"
-    note += " 内置提示音已开。" if cfg["builtin"] else " 内置提示音已关。"
+    if cfg["mute_all"]:
+        note += " 已全部静音（含 @我），仍计未读角标。"
+    else:
+        note += " 内置提示音已开。" if cfg["builtin"] else " 内置提示音已关。"
     note += " 通知正文默认隐藏。" if not cfg["preview"] else " 通知正文已显示（锁屏可见）。"
     if cfg["ringtone_path"]:
         note += f" 自定义铃声: {cfg['ringtone_path']}"
@@ -365,7 +369,7 @@ def api_notify_settings_get() -> dict[str, Any]:
     })
 
 
-def api_notify_settings_set(ringtone_path=None, dm=None, group=None, builtin=None, preview=None) -> dict[str, Any]:
+def api_notify_settings_set(ringtone_path=None, dm=None, group=None, builtin=None, preview=None, mute_all=None) -> dict[str, Any]:
     patch: dict[str, Any] = {}
     if ringtone_path is not None:
         patch["ringtone_path"] = ringtone_path
@@ -377,6 +381,8 @@ def api_notify_settings_set(ringtone_path=None, dm=None, group=None, builtin=Non
         patch["builtin"] = builtin
     if preview is not None:
         patch["preview"] = preview
+    if mute_all is not None:
+        patch["mute_all"] = mute_all
     return save_notify_cfg(patch)
 
 
@@ -7307,6 +7313,7 @@ _PAGE = r"""<!DOCTYPE html>
   <hr style="border:none;border-top:1px solid var(--line);margin:16px 0">
   <div style="margin:0 0 6px;font-size:13px;color:var(--dim)">来信提醒与铃声</div>
   <div style="font-size:12px;color:var(--dim);margin-bottom:8px;line-height:1.5">分级提醒：私信默认轻提示音；普通群默认只记未读不响；群内 @我 强提醒。内置音本地合成，不联网。</div>
+  <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;margin-right:12px;cursor:pointer"><input type="checkbox" id="notifyMuteAll" onchange="saveNotifySettings()">全部静音（含 @我，仍计未读）</label>
   <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;margin-right:12px;cursor:pointer"><input type="checkbox" id="notifyBuiltin" checked onchange="saveNotifySettings()">内置提示音</label>
   <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;margin-right:12px;cursor:pointer"><input type="checkbox" id="notifyPreview" onchange="saveNotifySettings()">系统通知显示消息正文（默认关，锁屏隐私）</label>
   <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:6px">
@@ -11405,7 +11412,7 @@ async function maybeOfferCollabGuide(){
     }
   }catch(e){}
 }
-let _notifyCfg={ringtone_path:'',builtin:true,dm:true,group:false,preview:false,configured:false};
+let _notifyCfg={ringtone_path:'',builtin:true,dm:true,group:false,preview:false,mute_all:false,configured:false};
 let _notifyAudio=null;
 let _notifyLastAt=0;
 let _notifyLastTier='';
@@ -11459,11 +11466,13 @@ async function loadNotifySettings(){
   const gEl=document.getElementById('notifyGroup');
   const bEl=document.getElementById('notifyBuiltin');
   const pEl=document.getElementById('notifyPreview');
+  const muteEl=document.getElementById('notifyMuteAll');
   if(pathEl)pathEl.value=_notifyCfg.ringtone_path||'';
   if(dmEl)dmEl.checked=!!_notifyCfg.dm;
   if(gEl)gEl.checked=!!_notifyCfg.group;
   if(bEl)bEl.checked=_notifyCfg.builtin!==false;
   if(pEl)pEl.checked=!!_notifyCfg.preview;
+  if(muteEl)muteEl.checked=!!_notifyCfg.mute_all;
   if(m){
     m.style.color='var(--dim)';
     const en=(typeof LANG!=='undefined' && LANG==='en');
@@ -11481,7 +11490,8 @@ async function saveNotifySettings(){
   const group=!!(document.getElementById('notifyGroup')||{}).checked;
   const builtin=!!(document.getElementById('notifyBuiltin')||{}).checked;
   const preview=!!(document.getElementById('notifyPreview')||{}).checked;
-  const r=await api('/dm/api/notify_settings',{method:'POST',body:JSON.stringify({ringtone_path:path,dm,group,builtin,preview})});
+  const mute_all=!!(document.getElementById('notifyMuteAll')||{}).checked;
+  const r=await api('/dm/api/notify_settings',{method:'POST',body:JSON.stringify({ringtone_path:path,dm,group,builtin,preview,mute_all})});
   const m=document.getElementById('notifyMsg');
   if(m){m.style.color=r.ok?'var(--ok)':'var(--bad)';m.textContent=r.diagnosable||r.error||(r.ok?'已保存':'失败');}
   if(r.ok) loadNotifySettings();
@@ -11506,6 +11516,7 @@ async function pickRingtoneFile(){
 }
 function playIncoming(kind, preview, opts){
   // kind: 'dm' | 'group' | 'mention'；opts: {sessionKey, chatKind, room, contact_id}
+  if(_notifyCfg.mute_all)return; // 全部静音：不响、不弹通知、不闪标题；未读角标仍由 bumpUnread 计入
   const o=opts||{};
   const tier=kind==='mention'?'mention':(kind==='dm'?'dm':'group');
   const now=Date.now();
@@ -11515,7 +11526,9 @@ function playIncoming(kind, preview, opts){
   osNotifyIncoming(kind, preview, o);
   if(tier==='mention'){
     _titleFlashStart();
-    _playNotifyAudio(appPath('/dm/api/builtin_chime?tier=mention&token='+encodeURIComponent(TOKEN||'')));
+    if(_notifyCfg.builtin!==false){
+      _playNotifyAudio(appPath('/dm/api/builtin_chime?tier=mention&token='+encodeURIComponent(TOKEN||'')));
+    }
     return;
   }
   if(tier==='dm' && _notifyCfg.dm===false)return;
@@ -14381,6 +14394,7 @@ class DMHandler(BaseHTTPRequestHandler):
                 group=req["group"] if "group" in req else None,
                 builtin=req["builtin"] if "builtin" in req else None,
                 preview=req["preview"] if "preview" in req else None,
+                mute_all=req["mute_all"] if "mute_all" in req else None,
             ))
         if path in ("/dm/api/network_settings", "/dm/api/network"):
             return self._json(api_network_settings_set(
