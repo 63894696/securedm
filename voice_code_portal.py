@@ -1137,9 +1137,6 @@ __X402_SCRIPT__
 :root{--bg:#f4f1ea;--ink:#1a2220;--mut:#5a6a66;--line:#d7e0dd;--acc:#0f766e;--bad:#b91c1c;--card:#fffefb}
 *{box-sizing:border-box}
 body{margin:0;font-family:"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--ink);min-height:100vh}
-.gh-fab{position:fixed;top:12px;right:12px;z-index:99;display:inline-flex;align-items:center;justify-content:center;width:36px;height:36px;border-radius:50%;background:var(--card);border:1px solid var(--line);color:var(--ink);box-shadow:0 2px 8px rgba(0,0,0,.06);text-decoration:none}
-.gh-fab:hover{color:var(--acc);border-color:var(--acc)}
-.gh-fab svg{width:19px;height:19px;fill:currentColor}
 main{max-width:720px;margin:0 auto;padding:28px 18px 48px}
 h1{font-size:1.55rem;margin:0 0 8px}
 .promo{margin:14px 0 18px;padding:16px 18px;border-radius:14px;border:1px solid var(--line);
@@ -1170,13 +1167,12 @@ button:disabled{opacity:.5;cursor:not-allowed}
 .out.err{background:#fef2f2;border:1px solid #fecaca;color:var(--bad)}
 .code{font-size:1.25rem;font-weight:700;margin:6px 0;word-break:break-all}
 .foot{margin-top:28px;font-size:12px;color:var(--mut);line-height:1.5}
-.langbar{display:flex;justify-content:flex-end;gap:6px;margin:0 0 8px;padding-right:46px}
+.langbar{display:flex;justify-content:flex-end;gap:6px;margin:0 0 8px}
 .langbar button{margin:0;width:auto;padding:6px 12px;font-size:12px;font-weight:600;border-radius:999px;border:1px solid var(--line);background:#fff;color:var(--mut)}
 .langbar button.on{background:var(--acc);border-color:var(--acc);color:#fff}
 </style>
 </head>
 <body>
-<a class="gh-fab" href="https://github.com/63894696/securedm" target="_blank" rel="noopener noreferrer" title="GitHub 项目仓 · SecureDM" aria-label="SecureDM on GitHub"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg></a>
 <main>
   <div class="langbar">
     <button type="button" id="langZh" onclick="setLang('zh')">中文</button>

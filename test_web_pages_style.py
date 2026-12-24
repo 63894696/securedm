@@ -17,8 +17,13 @@ def test_unified_flat_background_and_github_icon():
     guide = _read("web_assets/voice_x402_guide.html")
     for name, s in (("dm", dm), ("voice-pay", pay), ("guide", guide)):
         assert "#f4f1ea" in s, name + " missing unified paper color"
-        assert "gh-fab" in s and "https://github.com/63894696/securedm" in s, name + " missing GitHub icon"
         assert "gradient" not in s, name + " still has gradient background"
+    assert "https://github.com/63894696/securedm" in dm
+    assert "从开源项目仓下载源码自编译。" in dm
+    assert 'class="src"' in dm
+    assert "gh-fab" not in dm and "gh-fab" not in pay and "gh-fab" not in guide
+    assert "https://github.com/63894696/securedm" not in pay
+    assert "https://github.com/63894696/securedm" not in guide
     assert "background: var(--paper);" in dm
     assert "background:var(--bg);" in pay
     assert "background:var(--bg);" in guide
