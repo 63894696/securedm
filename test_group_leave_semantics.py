@@ -51,6 +51,7 @@ def _js_fn(src: str, name: str) -> str:
 HARNESS = r"""
 const assert = require('assert');
 let store = {};
+const gPool = {};
 const JOINED_ROOMS_KEY = 'securedm_joined_rooms';
 const JOINED_BG_WINDOW_MS = 85000;
 const localStorage = {
@@ -118,6 +119,7 @@ function bumpUnread() {}
 function _groupE2EOnJoined() {}
 function _gvLocalHistoryHigh() { return 0; }
 function _markGroupReplaced() {}
+function _closeBgGroup() {}
 function _maybeSendNewMemberKey() {}
 function _rotateRoomKey() {}
 function _hasSubtle() { return false; }

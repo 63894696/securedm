@@ -7277,6 +7277,15 @@ _PAGE = r"""<!DOCTYPE html>
   <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;cursor:pointer"><input type="checkbox" id="notifyGroup" onchange="saveNotifySettings()">群消息响</label>
   <div id="notifyMsg" style="font-size:12px;color:var(--dim);margin-top:6px;word-break:break-all"></div>
   <hr style="border:none;border-top:1px solid var(--line);margin:16px 0">
+  <div style="margin:0 0 6px;font-size:13px;color:var(--dim)">后台群常连上限</div>
+  <div style="font-size:12px;color:var(--dim);margin-bottom:8px;line-height:1.5">已加入的群后台保持连接，实时收消息并显示未读角标（私信未读同样每 5 秒刷新）。含当前群在内同时最多保活 N 条连接，超出时按最久未活动淘汰，仍可随时点开。默认 8，范围 2–20。</div>
+  <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:6px">
+    <input id="groupWsCap" type="number" min="2" max="20" style="width:90px;background:#fff;border:1px solid var(--soft-line);border-radius:8px;padding:7px 8px;font-size:13px">
+    <button onclick="saveGroupWsCap()" style="background:var(--acc);border:none;color:#fff;padding:7px 12px;border-radius:8px;cursor:pointer">保存上限</button>
+    <span id="groupWsUsage" style="font-size:12px;color:var(--dim)"></span>
+  </div>
+  <div id="groupWsCapMsg" style="font-size:12px;color:var(--dim);word-break:break-all"></div>
+  <hr style="border:none;border-top:1px solid var(--line);margin:16px 0">
   <div style="margin:0 0 6px;font-size:13px;color:var(--dim)">拒收名单(反轰炸)</div>
   <div style="font-size:12px;color:var(--dim);margin-bottom:8px;line-height:1.5">忽略并删除后写入本机名单;同名再连会被拒。短时密集来信会自动静音会话(默认 60 秒内 ≥20 条静音 5 分钟)。</div>
   <div id="ignoreListBox" style="font-size:12px;color:var(--txt);max-height:120px;overflow:auto;margin-bottom:8px"></div>
@@ -7600,8 +7609,11 @@ function saveGroupRooms(list){localStorage.setItem('chatroom_rooms',JSON.stringi
 // 群成员身份的本地可见状态（仅用于 UI 提示，不参与鉴权）：
 // 切换会话只 soft 关闭 socket，不发 leave；服务端标记离线并在 CHATROOM_OFFLINE_DROP_SEC(默认90秒)
 // 内保留成员身份，超时后自动移除。只有显式「离开群」才发 leave 立即移除成员。
+// 方案 C：在宽限内，已加入的其他群由 gPool 后台常连，实时收消息并计未读。
 const JOINED_ROOMS_KEY='securedm_joined_rooms';
 const JOINED_BG_WINDOW_MS=85000; // 略小于服务端 90 秒宽限，避免把已超时成员标成“后台”
+const gPool={}; // room -> 后台常连的 WS 上下文（每群至多一条，绝不与前台重复）
+function groupWsCap(){try{const n=parseInt(localStorage.getItem('securedm_group_ws_cap')||'8',10);return Math.max(2,Math.min(20,n||8));}catch(e){return 8;}}
 function loadJoinedRooms(){
   try{
     const o=JSON.parse(localStorage.getItem(JOINED_ROOMS_KEY)||'{}');
@@ -7621,8 +7633,53 @@ function unmarkJoinedRoom(room){
 }
 function isJoinedRoomBg(room){
   if(!room||!gState||!gState.joinedRooms)return false;
+  // 后台常连仍在线的群，视为持续已加入（心跳刷新时间戳）
+  const C=gPool[room];
+  if(C && C.ws && C.ws.readyState===1) return true;
   const ts=Number(gState.joinedRooms[room])||0;
   return !!(ts && (Date.now()-ts)<JOINED_BG_WINDOW_MS);
+}
+function _isBgLive(room){
+  const C=gPool[room];
+  return !!(C && C.ws && C.ws.readyState===1);
+}
+function _closeBgGroup(room, mode){
+  // mode: 'leave'=显式退群(发 leave) | 'soft'=软断开(保成员身份) | 'drop'=失效/被踢清理
+  const C=gPool[room];if(!C)return;
+  C.closed=true;
+  clearTimeout(C.retryTimer);
+  try{
+    if(mode==='leave' && C.ws && C.ws.readyState===1 && gState.id){
+      C.ws.send(JSON.stringify({type:'leave',room:room,user_id:gState.id.user_id}));
+    }
+  }catch(e){}
+  try{ if(C.ws) C.ws.close(); }catch(e){}
+  delete gPool[room];
+  if(mode==='leave') unmarkJoinedRoom(room);
+  else if(mode==='soft') markJoinedRoom(room);
+}
+function _activeWsSlots(){
+  let n=0;
+  if(gState.ws && gState.ws.readyState<=1) n++;
+  return n+Object.keys(gPool).length;
+}
+function _evictBgIfNeeded(keepRoom){
+  let cands=Object.keys(gPool).filter(r=>r!==keepRoom && r!==gState.room)
+    .sort((a,b)=>(gPool[a].activeAt||0)-(gPool[b].activeAt||0));
+  while(_activeWsSlots()>=groupWsCap() && cands.length){
+    _closeBgGroup(cands.shift(),'soft');
+  }
+}
+function _syncGroupPool(){
+  if(!_sessionLeader || gState.replaced || !gState.id) return;
+  const rooms=loadGroupRooms().map(r=>r.room).filter(Boolean);
+  const want=rooms.filter(r=>r!==gState.room && isJoinedRoomBg(r));
+  Object.keys(gPool).forEach(r=>{ if(want.indexOf(r)<0) _closeBgGroup(r,'drop'); });
+  want.forEach(r=>{
+    if(gPool[r])return;
+    _evictBgIfNeeded(r);
+    if(!gPool[r]) _openBgGroup(r);
+  });
 }
 /** 写入群会话。默认不碰 lastTs——点选不应把该项顶到列表第一（对齐私信按最近消息排序）。 */
 function upsertGroupRoom(room, opts){
@@ -7720,6 +7777,7 @@ async function refresh(){
   window._activeUser = shown;  // WS 群命名用(各浏览器可不同)
   if(typeof gState!=='undefined' && gState) gState.displayName=shown;
   loadContacts();
+  try{ ensureGroupIdentity().then(()=>_syncGroupPool()).catch(()=>{}); }catch(e){}
 }
 function _paintSignalStatus(){
   // 信令状态不写入顶栏文案(私信/群文字不依赖它;通话/语音频道内部自有提示)。
@@ -7855,8 +7913,11 @@ function renderSessionList(){
     const pvStyle=it.hasDraft?' style="color:var(--copper)"':'';
     const liveGroup=it.kind==='group' && gState.uiBound && cur && cur.kind==='group' && cur.room===it.room
       && gState.ws && gState.ws.readyState===1 && gState.wsRoom===it.room;
+    const bgTip=_isBgLive(it.room)
+      ? t('后台常连：实时收消息并计未读；点「离开群」才退群')
+      : t('切换会话不会退群；服务端离线宽限约90秒，点「离开群」才立即退群');
     const bgTag=(it.kind==='group' && !liveGroup && isJoinedRoomBg(it.room))
-      ? ' <span class="joined-tag" title="'+esc(t('切换会话不会退群；服务端离线宽限约90秒，点「离开群」才立即退群'))+'">'+esc(t('已加入·后台'))+'</span>' : '';
+      ? ' <span class="joined-tag" title="'+esc(bgTip)+'">'+esc(t('已加入·后台'))+'</span>' : '';
     d.innerHTML='<span class="badge'+(it.kind==='group'?' g':'')+'">'+(it.kind==='group'?'群':'信')+'</span><div class="meta"><div class="nm">'+esc(it.name)+bgTag+(it.muted?' <span style="color:var(--warn);font-size:11px">静音</span>':'')+'</div><div class="pv"'+pvStyle+'>'+esc(it.preview||'')+'</div></div>'+ub+pinBtn;
     d.onclick=()=>{ if(it.kind==='group') openGroupChat(it.room); else openChat(it.ct); };
     const pb=d.querySelector('.pinbtn');
@@ -8120,6 +8181,7 @@ async function openChat(ct, isRefresh){
     clearReply();
     toggleChatSearch(false);
     pauseGroupSession();
+    try{ _syncGroupPool(); }catch(e){}
     gen=++_chatGen;
   }
   ct.kind='dm';
@@ -8515,6 +8577,7 @@ function leaveCurrentGroup(){
   gState.connGen++;
   _closeGroupWs(false); // 显式离开：发 leave，服务端立即移除成员
   unmarkJoinedRoom(room);
+  _closeBgGroup(room,'leave');
   gState.room='';gState.pendingRoom='';gState.members={};
   const list=loadGroupRooms().filter(x=>x.room!==room);saveGroupRooms(list);
   cur=null;renderSessionList();
@@ -8525,6 +8588,7 @@ function leaveCurrentGroup(){
   hideTaskRail();
   document.getElementById('msgs').innerHTML='<div id="empty"><div>已离开群「'+esc(room)+'」</div></div>';
   setCtx('私信 · 本机');setComposerMode('dm');
+  try{ _syncGroupPool(); }catch(e){}
 }
 function toggleGroupMembers(force){
   const d=document.getElementById('groupMembersDrawer');
@@ -9335,20 +9399,21 @@ async function _memberE2EKeyOk(room, m){
   m._e2eKeyOk=ok; m._e2eKeyOkFor=m.e2e_x25519;
   return ok;
 }
-async function _distributeRoomKey(room, epoch, keyBytes, uids){
-  if(!gState.ws||gState.ws.readyState!==1||!gState.id) return;
+async function _distributeRoomKey(room, epoch, keyBytes, uids, wsOverride, membersOverride){
+  const ws=wsOverride||gState.ws, members=membersOverride||gState.members;
+  if(!ws||ws.readyState!==1||!gState.id) return;
   const pubB64=_gb64(gState.id.pubRaw);
   for(const uid of (uids||[])){
     if(!uid||uid===gState.id.user_id) continue;
-    const mem=gState.members[uid];
+    const mem=members[uid];
     if(!mem||!mem.e2e_x25519) continue;
     try{
       if(!(await _memberE2EKeyOk(room, mem))) continue;   // 公钥未通过身份签名绑定 → 不分发(防 MITM 替换)
       const w=await GroupE2E.wrapRoomKey(mem.e2e_x25519, keyBytes);
       const body={kind:'key-dist',suite:2,epoch:Number(epoch)||0,room:room,to_user_id:uid,eph:w.eph,nonce:w.nonce,ct:w.ct};
       const sig=await groupSign({room:room, body:body, user_id:gState.id.user_id});
-      if(!gState.ws||gState.ws.readyState!==1) return;
-      gState.ws.send(JSON.stringify({type:'post',room:room,user_id:gState.id.user_id,
+      if(!ws||ws.readyState!==1) return;
+      ws.send(JSON.stringify({type:'post',room:room,user_id:gState.id.user_id,
         display_name:gState.displayName||'',body:body,mentions:[],to_user_id:uid,pubkey:pubB64,sig:sig}));
       GroupE2E.markSent(room,uid,epoch);
     }catch(e){ console.warn('key-dist failed',uid,e); }
@@ -9411,7 +9476,7 @@ async function _prepareGroupMsg(m, room){
         const priv=GroupE2E.ensureX25519();
         const k=await GroupE2E.unwrapRoomKey(priv, b.eph, b.nonce, b.ct);
         GroupE2E.setRoomKey(String(b.room||room), b.epoch, k);
-        try{ setGroupConnectedSub(); }catch(e){}
+        try{ if(!gState.uiBound || gState.room===String(b.room||room)) setGroupConnectedSub(); }catch(e){}
       }catch(e){ console.warn('key-dist unwrap failed', e); }
     }
     return null;   // key-dist 不上屏
@@ -9553,6 +9618,7 @@ function _markGroupReplaced(reason){
   clearTimeout(gState.reconnectTimer);
   gState.reconnectTimer=null;
   try{ if(gState.ws) _closeGroupWs(true); }catch(e){}
+  try{ Object.keys(gPool).forEach(r=>_closeBgGroup(r,'soft')); }catch(e){}
   try{ if(typeof gvState!=='undefined' && gvState.active) leaveGroupVoice(); }catch(e){}
   setCtx('群 · '+(gState.room||'')+' · 已在其他窗口');
   const sub=document.getElementById('chatSub');
@@ -9617,6 +9683,7 @@ function sessionClaimLeadership(){
   gState._inviteErrTold=false;
   try{ window._relayAuthFailed=false; }catch(e){}
   _hideSessionDisplaced();
+  try{ _syncGroupPool(); }catch(e){}
 }
 function sessionTakeOver(){
   sessionClaimLeadership();
@@ -9626,6 +9693,7 @@ function sessionTakeOver(){
     connectGroupWs();
   }
   setCtx('已接管本机活动窗口');
+  try{ _syncGroupPool(); }catch(e){}
 }
 function initSessionSingleton(){
   try{
@@ -9656,6 +9724,7 @@ function initSessionSingleton(){
       if(cur2 && cur2.id===_SESSION_ID) localStorage.removeItem(_SESSION_LOCK_KEY);
     }catch(e){}
     try{ if(typeof leaveGroupVoice==='function' && gvState && gvState.active) leaveGroupVoice(); }catch(e){}
+    try{ Object.keys(gPool).forEach(r=>_closeBgGroup(r,'soft')); }catch(e){}
   });
 }
 function connectGroupWs(){
@@ -9674,6 +9743,8 @@ function connectGroupWs(){
     setCtx('群 · '+room+' · 连接中');
     return;
   }
+  // 若该群在后台常连池中，先软断开后台连接再提升为前台（同群绝不并发两条 WS）
+  if(gPool[room]) _closeBgGroup(room,'soft');
   // 换群 / 半开连接:soft 关闭旧 socket,不发 leave；服务端仅标记离线并保留成员身份
   // (离线宽限 90 秒)，只有显式「离开群」才发 leave 立即移除成员。
   if(gState.ws) _closeGroupWs(true);
@@ -9719,6 +9790,7 @@ function connectGroupWs(){
         return;
       }
       markJoinedRoom(room);
+      try{ _syncGroupPool(); }catch(e){}
       gState.owner=msg.owner||'';
       gState.hasInvite=!!msg.has_invite;
       gState.banned=Array.isArray(msg.banned)?msg.banned:[];
@@ -9939,6 +10011,145 @@ function connectGroupWs(){
   };
   ws.onerror=()=>{};
 }
+// ── 方案 C：后台群常连（每群一条，绝不发 leave，实时收消息/未读）────────────
+async function _bgE2EOnJoined(room, C){
+  if(!room||!gState.id||C.owner!==gState.id.user_id||!C.ws||C.ws.readyState!==1) return;
+  let cur=GroupE2E.curKey(room);
+  const others=[];
+  for(const u of Object.keys(C.members)){
+    if(u===gState.id.user_id) continue;
+    const mm=C.members[u];
+    if(mm&&mm.e2e_x25519&&(await _memberE2EKeyOk(room,mm))) others.push(u);
+  }
+  if(!cur){
+    const k=crypto.getRandomValues(new Uint8Array(32));
+    GroupE2E.setRoomKey(room,0,k);
+    if(others.length) await _distributeRoomKey(room,0,k,others,C.ws,C.members);
+    return;
+  }
+  const need=others.some(u=>GroupE2E.sentEpoch(room,u)!==cur.epoch);
+  if(need){
+    const ne=cur.epoch+1;
+    const k=crypto.getRandomValues(new Uint8Array(32));
+    GroupE2E.setRoomKey(room,ne,k);
+    await _distributeRoomKey(room,ne,k,others,C.ws,C.members);
+  }
+}
+async function _bgMaybeSendNewMemberKey(room, C, uid, kind){
+  if(!uid||uid===gState.id.user_id||!C.ws||C.ws.readyState!==1) return;
+  const m=C.members[uid]; if(!m||!m.e2e_x25519) return;
+  if(!(await _memberE2EKeyOk(room, m))) return;
+  if(C.owner!==gState.id.user_id) return;
+  const cur=GroupE2E.curKey(room); if(!cur) return;
+  if(kind==='member-joined'){
+    const ne=cur.epoch+1,k=crypto.getRandomValues(new Uint8Array(32));
+    GroupE2E.setRoomKey(room,ne,k);
+    const targets=Object.keys(C.members).filter(u=>u!==gState.id.user_id);
+    await _distributeRoomKey(room,ne,k,targets,C.ws,C.members);
+  }else{
+    await _distributeRoomKey(room,cur.epoch,cur.key,[uid],C.ws,C.members);
+  }
+}
+function _openBgGroup(room){
+  if(!room||!gState.id||!_sessionLeader||gState.replaced) return;
+  if(gPool[room] && gPool[room].ws && gPool[room].ws.readyState<=1) return;
+  const C=gPool[room]||{ws:null,gen:0,members:{},owner:'',hasInvite:false,inviteKey:'',muted:new Set(),banned:[],lastSeq:0,retryTimer:null,authFailed:false,replaced:false,joinBurst:0,joinBurstAt:0,activeAt:Date.now(),closed:false};
+  gPool[room]=C;
+  C.closed=false;C.activeAt=Date.now();
+  clearTimeout(C.retryTimer);
+  const gen=++C.gen;
+  const ws=new WebSocket(chatroomWsUrl());C.ws=ws;
+  ws.onopen=async()=>{
+    if(C.closed||gen!==C.gen||gPool[room]!==C){try{ws.close();}catch(e){}return;}
+    let xpub='';
+    try{ if(_hasSubtle()) xpub=GroupE2E.x25519Pub(); }catch(e){}
+    const join={type:'join',room:room,user_id:gState.id.user_id,display_name:gState.displayName||window._activeUser||'anon',token:TOKEN};
+    if(xpub){ join.e2e_x25519=xpub; join.suites=[2]; }
+    try{
+      if(gState.id.pubRaw) join.pubkey=_gb64(gState.id.pubRaw);
+      if(xpub) join.e2e_x25519_sig=await groupSign({type:'e2e-key',room:room,user_id:gState.id.user_id,x25519:xpub});
+    }catch(e){}
+    try{
+      const _inv=(loadRoomInviteKeys()[room]||'').trim();
+      if(_inv) join.invite=_clipStr(_inv, GROUP_LIMITS.invite);
+    }catch(e){}
+    try{ join.join_secret=_groupJoinSecret(room); }catch(e){}
+    if(C.closed||gen!==C.gen||gPool[room]!==C){try{ws.close();}catch(e){}return;}
+    try{ ws.send(JSON.stringify(join)); }catch(e){}
+  };
+  ws.onmessage=async(ev)=>{
+    if(C.closed||gen!==C.gen||gPool[room]!==C)return;
+    let msg;try{msg=JSON.parse(ev.data);}catch(e){return;}
+    C.activeAt=Date.now();
+    if(msg.type==='joined'){
+      if(msg.room&&msg.room!==room)return;
+      const now=Date.now();
+      if(now-(C.joinBurstAt||0)>8000){C.joinBurst=0;C.joinBurstAt=now;}
+      C.joinBurst=(C.joinBurst||0)+1;
+      if(C.joinBurst>=3){_closeBgGroup(room,'drop');return;}
+      markJoinedRoom(room);
+      C.owner=msg.owner||'';C.hasInvite=!!msg.has_invite;
+      C.banned=Array.isArray(msg.banned)?msg.banned:[];
+      C.muted=new Set(msg.muted||[]);
+      C.members={};
+      (msg.members||[]).forEach(m=>{C.members[m.user_id]=m;if(m.muted)C.muted.add(m.user_id);});
+      if(msg.invite){ saveRoomInviteKey(room,msg.invite); }
+      C.inviteKey=(msg.invite||loadRoomInviteKeys()[room]||'');
+      try{ await _bgE2EOnJoined(room,C); }catch(e){ console.warn('bg e2e joined',e); }
+      renderSessionList();
+    }else if(msg.type==='msg'){
+      const mm=await _prepareGroupMsg(msg,room);
+      if(!mm||mm._verified===false) return;
+      if(gState.id && msg.user_id===gState.id.user_id) return; // 自己其他窗口发的，不计未读
+      try{
+        const list=loadGroupRooms();const ent=list.find(x=>x.room===room);
+        if(ent){ ent.preview=(mm._text||'').slice(0,120); ent.lastTs=Date.now(); saveGroupRooms(list); }
+      }catch(e){}
+      bumpUnread('group',room,1);
+      if(!C.muted.has(msg.user_id)) playIncoming('group',mm._text);
+      renderSessionList();
+    }else if(msg.type==='member-joined'||msg.type==='member-online'){
+      C.members[msg.user_id]={user_id:msg.user_id,display_name:msg.display_name,online:true,is_bot:!!msg.is_bot,
+        e2e_x25519:msg.e2e_x25519||'',e2e_pub:msg.e2e_pub||'',suites:msg.suites||[],
+        pubkey:msg.pubkey||'',e2e_x25519_sig:msg.e2e_x25519_sig||''};
+      try{ await _bgMaybeSendNewMemberKey(room,C,msg.user_id,msg.type); }catch(e){ console.warn('bg e2e member',e); }
+    }else if(msg.type==='member-left'){
+      delete C.members[msg.user_id];C.muted.delete(msg.user_id);
+      if(gState.id && msg.user_id===gState.id.user_id){ _closeBgGroup(room,'drop'); return; }
+    }else if(msg.type==='member-offline'){
+      if(C.members[msg.user_id]) C.members[msg.user_id].online=false;
+    }else if(msg.type==='member-muted'){
+      C.muted.add(msg.user_id);if(C.members[msg.user_id])C.members[msg.user_id].muted=true;
+    }else if(msg.type==='member-unmuted'){
+      C.muted.delete(msg.user_id);if(C.members[msg.user_id])C.members[msg.user_id].muted=false;
+    }else if(msg.type==='owner-changed'){
+      C.owner=msg.owner||'';
+      if(C.owner===gState.id.user_id){ try{ await _bgE2EOnJoined(room,C); }catch(e){} }
+    }else if(msg.type==='invite-set'||msg.type==='invite-revoked'||msg.type==='invite-updated'){
+      C.hasInvite=!!msg.has_invite;
+    }else if(msg.type==='banned-updated'){
+      C.banned=Array.isArray(msg.banned)?msg.banned:[];
+    }else if(msg.type==='error'){
+      const e=msg.error;
+      if(e==='invite-required'||e==='banned'||e==='room-full'||e==='unauthorized'){
+        C.authFailed=true;unmarkJoinedRoom(room);_closeBgGroup(room,'drop');return;
+      }
+      if(e==='replaced'||e==='user_id-taken'){
+        C.replaced=true;_closeBgGroup(room,'drop');
+        _markGroupReplaced(msg.diagnosable||'本身份已在其他窗口进入群，本窗后台连接已停用。');
+        return;
+      }
+    }
+  };
+  ws.onclose=(ev)=>{
+    if(C.closed||gen!==C.gen||gPool[room]!==C)return;
+    C.ws=null;
+    if(C.replaced||C.authFailed||(ev&&(ev.code===4000||ev.code===4001||ev.code===4003)))return;
+    clearTimeout(C.retryTimer);
+    C.retryTimer=setTimeout(()=>{if(gPool[room]===C && isJoinedRoomBg(room)) _openBgGroup(room);},1800);
+  };
+  ws.onerror=()=>{};
+}
 async function openGroupChat(room){
   try{
     await ensureGroupIdentity();
@@ -9993,6 +10204,7 @@ async function openGroupChat(room){
   if(liveSame){
     setGroupConnectedSub();
     connectGroupWs(); // 内部只增量拉历史
+    try{ _syncGroupPool(); }catch(e){}
     return;
   }
   // 同群断线重进:保留消息区,只重连;换群才清空
@@ -10003,6 +10215,7 @@ async function openGroupChat(room){
     document.getElementById('chatSub').textContent=liveSame?'已连接':'重连中…';
   }
   connectGroupWs();
+  try{ _syncGroupPool(); }catch(e){}
 }
 async function sendGroupMsg(text){
   if(!gState.ws||gState.ws.readyState!==1||!gState.id) throw new Error('群未连接');
@@ -10304,6 +10517,20 @@ async function openSettings(){
   try{loadNetworkSettings();}catch(e){}
   try{loadPrefsSettings();}catch(e){}
   try{loadCollabSettings();}catch(e){}
+  try{
+    const cap=document.getElementById('groupWsCap');if(cap)cap.value=String(groupWsCap());
+    const usage=document.getElementById('groupWsUsage');if(usage)usage.textContent='当前 '+_activeWsSlots()+'/'+groupWsCap()+' 条';
+  }catch(e){}
+}
+function saveGroupWsCap(){
+  const m=document.getElementById('groupWsCapMsg');
+  const el=document.getElementById('groupWsCap');
+  const n=parseInt((el&&el.value)||'',10);
+  if(!Number.isFinite(n)||n<2||n>20){ if(m){m.style.color='var(--bad)';m.textContent='请输入 2–20 的整数';} return; }
+  try{localStorage.setItem('securedm_group_ws_cap',String(n));}catch(e){}
+  try{_syncGroupPool();}catch(e){}
+  if(m){m.style.color='var(--ok)';m.textContent='已保存，当前 '+_activeWsSlots()+'/'+n+' 条';}
+  const usage=document.getElementById('groupWsUsage');if(usage)usage.textContent='当前 '+_activeWsSlots()+'/'+n+' 条';
 }
 let _collabCache={seats:[],at_aliases:[],pack_slot_aliases:[],active_pack_id:''};
 let _collabBindLane=null;
@@ -13360,10 +13587,29 @@ function enterApp(){
     });
   setInterval(()=>{
     if(!_sessionLeader) return; // 被挤掉的窗口停止后台刷新
+    loadContacts(); // 私信未读:无论当前在私信还是群,都按 last_ts 增量计入并渲染角标
     if(cur&&cur.kind==='group'){renderSessionList();return;}
-    if(cur)openChat(cur,true);else loadContacts();
+    if(cur)openChat(cur,true);
     pollA2H();
+    try{ _syncGroupPool(); }catch(e){}
   },5000);
+  // 群 WS 心跳：保活前台+所有后台常连，并刷新「已加入·后台」时间戳（对齐服务端 90s 宽限）
+  setInterval(()=>{
+    if(!_sessionLeader || gState.replaced) return;
+    try{
+      if(gState.ws && gState.ws.readyState===1){
+        gState.ws.send(JSON.stringify({type:'ping'}));
+        if(gState.room) markJoinedRoom(gState.room);
+      }
+      Object.keys(gPool).forEach(r=>{
+        const C=gPool[r];
+        if(C && C.ws && C.ws.readyState===1){
+          C.ws.send(JSON.stringify({type:'ping'}));
+          markJoinedRoom(r);
+        }
+      });
+    }catch(e){}
+  },25000);
 }
 // ── 2FA 设置(设置面板内)──────────────────────────────────────────
 async function tfaStatusRefresh(){
