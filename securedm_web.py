@@ -6778,6 +6778,7 @@ _PAGE = r"""<!DOCTYPE html>
   .citem.pinned{background:rgba(201,138,75,.06)}
   .citem .meta{min-width:0;flex:1}
   .citem .nm{font-weight:600;font-size:13.5px;display:flex;align-items:center;gap:6px}
+  .citem .joined-tag{flex:none;font-size:10px;font-weight:500;color:var(--teal);background:rgba(47,143,131,.10);border:1px solid rgba(47,143,131,.22);border-radius:999px;padding:1px 6px}
   .citem .pv{font-size:12px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px}
   #chatHead{display:none;padding:9px 14px;border-bottom:1px solid var(--line);background:rgba(251,248,241,.94);align-items:center;gap:10px;min-height:44px;flex-wrap:wrap}
   #chatHead.on{display:flex}
@@ -6997,6 +6998,7 @@ _PAGE = r"""<!DOCTYPE html>
       <button type="button" id="chatSearchBtn" onclick="toggleChatSearch()" title="在当前会话搜索" style="display:none">搜</button>
       <button type="button" id="groupVoiceBtn" onclick="toggleGroupVoice()" title="进入语音频道(进频即聊)" style="display:none">语音频道</button>
       <button type="button" id="groupMembersBtn" onclick="toggleGroupMembers()" style="display:none">成员</button>
+      <button type="button" id="groupLeaveBtn" onclick="leaveCurrentGroup()" title="只有点击此按钮（或菜单中的「离开当前群」）才会真正退群" style="display:none">离开群</button>
       <div id="chatSearchWrap">
         <input id="chatSearch" placeholder="搜索本会话消息…" autocomplete="off" oninput="runChatSearch()" onkeydown="chatSearchKey(event)">
         <span id="chatSearchMeta"></span>
@@ -7595,6 +7597,33 @@ function closeMoreMenu(){const m=document.getElementById('moreMenu');if(m)m.clas
 document.addEventListener('click',()=>closeMoreMenu());
 function loadGroupRooms(){try{return JSON.parse(localStorage.getItem('chatroom_rooms')||'[]');}catch(e){return[];}}
 function saveGroupRooms(list){localStorage.setItem('chatroom_rooms',JSON.stringify(list));}
+// 群成员身份的本地可见状态（仅用于 UI 提示，不参与鉴权）：
+// 切换会话只 soft 关闭 socket，不发 leave；服务端标记离线并在 CHATROOM_OFFLINE_DROP_SEC(默认90秒)
+// 内保留成员身份，超时后自动移除。只有显式「离开群」才发 leave 立即移除成员。
+const JOINED_ROOMS_KEY='securedm_joined_rooms';
+const JOINED_BG_WINDOW_MS=85000; // 略小于服务端 90 秒宽限，避免把已超时成员标成“后台”
+function loadJoinedRooms(){
+  try{
+    const o=JSON.parse(localStorage.getItem(JOINED_ROOMS_KEY)||'{}');
+    return (o&&typeof o==='object'&&!Array.isArray(o))?Object.assign(Object.create(null),o):Object.create(null);
+  }catch(e){return Object.create(null);}
+}
+function saveJoinedRooms(map){
+  try{localStorage.setItem(JOINED_ROOMS_KEY,JSON.stringify(map||{}));}catch(e){}
+}
+function markJoinedRoom(room){
+  if(!room||!gState||!gState.joinedRooms)return;
+  gState.joinedRooms[room]=Date.now();saveJoinedRooms(gState.joinedRooms);
+}
+function unmarkJoinedRoom(room){
+  if(!room||!gState||!gState.joinedRooms)return;
+  delete gState.joinedRooms[room];saveJoinedRooms(gState.joinedRooms);
+}
+function isJoinedRoomBg(room){
+  if(!room||!gState||!gState.joinedRooms)return false;
+  const ts=Number(gState.joinedRooms[room])||0;
+  return !!(ts && (Date.now()-ts)<JOINED_BG_WINDOW_MS);
+}
 /** 写入群会话。默认不碰 lastTs——点选不应把该项顶到列表第一（对齐私信按最近消息排序）。 */
 function upsertGroupRoom(room, opts){
   const touch=!!(opts&&opts.touch);
@@ -7824,7 +7853,11 @@ function renderSessionList(){
     const ub=it.unread?('<span class="ubadge">'+(it.unread>99?'99+':it.unread)+'</span>'):'';
     const pinBtn='<button type="button" class="pinbtn" title="'+(it.pinned?'取消置顶':'置顶')+'">'+(it.pinned?'★':'☆')+'</button>';
     const pvStyle=it.hasDraft?' style="color:var(--copper)"':'';
-    d.innerHTML='<span class="badge'+(it.kind==='group'?' g':'')+'">'+(it.kind==='group'?'群':'信')+'</span><div class="meta"><div class="nm">'+esc(it.name)+(it.muted?' <span style="color:var(--warn);font-size:11px">静音</span>':'')+'</div><div class="pv"'+pvStyle+'>'+esc(it.preview||'')+'</div></div>'+ub+pinBtn;
+    const liveGroup=it.kind==='group' && gState.uiBound && cur && cur.kind==='group' && cur.room===it.room
+      && gState.ws && gState.ws.readyState===1 && gState.wsRoom===it.room;
+    const bgTag=(it.kind==='group' && !liveGroup && isJoinedRoomBg(it.room))
+      ? ' <span class="joined-tag" title="'+esc(t('切换会话不会退群；服务端离线宽限约90秒，点「离开群」才立即退群'))+'">'+esc(t('已加入·后台'))+'</span>' : '';
+    d.innerHTML='<span class="badge'+(it.kind==='group'?' g':'')+'">'+(it.kind==='group'?'群':'信')+'</span><div class="meta"><div class="nm">'+esc(it.name)+bgTag+(it.muted?' <span style="color:var(--warn);font-size:11px">静音</span>':'')+'</div><div class="pv"'+pvStyle+'>'+esc(it.preview||'')+'</div></div>'+ub+pinBtn;
     d.onclick=()=>{ if(it.kind==='group') openGroupChat(it.room); else openChat(it.ct); };
     const pb=d.querySelector('.pinbtn');
     if(pb) pb.onclick=(ev)=>togglePin(it.kind, it.id, ev);
@@ -8093,9 +8126,11 @@ async function openChat(ct, isRefresh){
   cur=ct;
   clearUnread('dm', ct.contact_id);
   renderSessionList();
-  setCtx('私信 · '+(ct.display_name||ct.contact_id));
+  const gHint=(isJoinedRoomBg(gState.room))
+    ?' · 仍留在群「'+gState.room+'」后台（点「离开群」才退群）':'';
+  setCtx('私信 · '+(ct.display_name||ct.contact_id)+gHint);
   const head=document.getElementById('chatHead');
-  if(head){head.classList.add('on');document.getElementById('chatTitle').textContent=ct.display_name||('联系人'+ct.contact_id);document.getElementById('chatSub').textContent='E2E 私信';document.getElementById('groupMembersBtn').style.display='none';const gvb=document.getElementById('groupVoiceBtn');if(gvb)gvb.style.display='none';}
+  if(head){head.classList.add('on');document.getElementById('chatTitle').textContent=ct.display_name||('联系人'+ct.contact_id);document.getElementById('chatSub').textContent='E2E 私信';document.getElementById('groupMembersBtn').style.display='none';const gvb=document.getElementById('groupVoiceBtn');if(gvb)gvb.style.display='none';const glb=document.getElementById('groupLeaveBtn');if(glb)glb.style.display='none';}
   _gvShowHeadPlan(false);
   hideTaskRail();
   setComposerMode('dm');
@@ -8478,12 +8513,14 @@ function leaveCurrentGroup(){
   const room=cur.room;
   if(gvState.active && gvState.chatRoom===room) leaveGroupVoice();
   gState.connGen++;
-  _closeGroupWs(false);
+  _closeGroupWs(false); // 显式离开：发 leave，服务端立即移除成员
+  unmarkJoinedRoom(room);
   gState.room='';gState.pendingRoom='';gState.members={};
   const list=loadGroupRooms().filter(x=>x.room!==room);saveGroupRooms(list);
   cur=null;renderSessionList();
   document.getElementById('chatHead').classList.remove('on');
   const gvb=document.getElementById('groupVoiceBtn'); if(gvb) gvb.style.display='none';
+  const glb=document.getElementById('groupLeaveBtn'); if(glb) glb.style.display='none';
   _gvShowHeadPlan(false);
   hideTaskRail();
   document.getElementById('msgs').innerHTML='<div id="empty"><div>已离开群「'+esc(room)+'」</div></div>';
@@ -9035,7 +9072,7 @@ function pauseGroupSession(){
   /* 切回私信时不断开群 WS,仅清 UI 绑定;后台仍可收预览 */
   gState.uiBound=false;
 }
-const gState={ws:null,wsRoom:'',room:'',id:null,displayName:'',pendingInvite:'',inviteKey:'',members:{},lastSeq:0,uiBound:false,msgIds:new Set(),reconnectTimer:null,switching:false,connGen:0,owner:'',muted:new Set(),hasInvite:false,banned:[],replaced:false,announcedJoin:false,historyAnnounced:false,joinBurst:0,joinBurstAt:0};
+const gState={ws:null,wsRoom:'',room:'',id:null,displayName:'',pendingInvite:'',inviteKey:'',members:{},lastSeq:0,uiBound:false,msgIds:new Set(),reconnectTimer:null,switching:false,connGen:0,owner:'',muted:new Set(),hasInvite:false,banned:[],replaced:false,announcedJoin:false,historyAnnounced:false,joinBurst:0,joinBurstAt:0,joinedRooms:loadJoinedRooms()};
 function setGroupRoomTitle(room){
   const title=document.getElementById('chatTitle');
   if(!title) return;
@@ -9052,6 +9089,7 @@ function setGroupConnectedSub(extra){
   const cap=(typeof GROUP_MAX_MEMBERS==='number'&&GROUP_MAX_MEMBERS>0)?GROUP_MAX_MEMBERS:30;
   const en=(typeof LANG!=='undefined' && LANG==='en');
   const bits=[
+    t('已加入'),
     en?'Group chat':t('群聊'),
     en?(n+'/'+cap):(n+'/'+cap+' 人'),
     t('全员离开后清空')
@@ -9495,6 +9533,9 @@ function _closeGroupWs(soft){
   try{
     if(!soft && gState.wsRoom && gState.id && ws.readyState===1){
       ws.send(JSON.stringify({type:'leave',room:gState.wsRoom,user_id:gState.id.user_id}));
+    }else if(soft && gState.wsRoom){
+      // 软断开时刻与服务端 last_seen(标记离线)对齐，用于「已加入·后台」的 90 秒提示
+      markJoinedRoom(gState.wsRoom);
     }
   }catch(e){}
   try{ws.close();}catch(e){}
@@ -9633,8 +9674,9 @@ function connectGroupWs(){
     setCtx('群 · '+room+' · 连接中');
     return;
   }
-  // 换群 / 半开连接:丢掉旧 socket 再连
-  if(gState.ws) _closeGroupWs(false);
+  // 换群 / 半开连接:soft 关闭旧 socket,不发 leave；服务端仅标记离线并保留成员身份
+  // (离线宽限 90 秒)，只有显式「离开群」才发 leave 立即移除成员。
+  if(gState.ws) _closeGroupWs(true);
   const url=chatroomWsUrl();
   const gen=++gState.connGen;
   gState.pendingRoom=room;
@@ -9676,6 +9718,7 @@ function connectGroupWs(){
         _markGroupReplaced('检测到反复重连(多半是双窗同身份互踢),已停止自动重连。关掉多余窗口后,点左侧会话再进。');
         return;
       }
+      markJoinedRoom(room);
       gState.owner=msg.owner||'';
       gState.hasInvite=!!msg.has_invite;
       gState.banned=Array.isArray(msg.banned)?msg.banned:[];
@@ -9783,6 +9826,7 @@ function connectGroupWs(){
       }else{
         _leftHadE2E=!!(gState.members[msg.user_id]&&gState.members[msg.user_id].e2e_x25519);
         delete gState.members[msg.user_id];gState.muted.delete(msg.user_id);
+        if(gState.id && msg.user_id===gState.id.user_id) unmarkJoinedRoom(gState.room);
       }
       // bot / 席位短连接进退：静默更新成员，不在对话区刷「加入/离开」
       if(!_isQuietPresence(msg) && msg.type!=='member-online'){
@@ -9826,6 +9870,7 @@ function connectGroupWs(){
       }
       if(msg.error==='unauthorized'){
         gState.authFailed=true;
+        unmarkJoinedRoom(gState.room);
         clearTimeout(gState.reconnectTimer);
         try{ws.close(4001);}catch(e){}
         setCtx('群 · '+(gState.room||'')+' · 令牌不匹配');
@@ -9840,16 +9885,18 @@ function connectGroupWs(){
       }
       if(msg.error==='invite-required'){
         gState.authFailed=true;
+        unmarkJoinedRoom(gState.room);
         clearTimeout(gState.reconnectTimer);
         setCtx('群 · '+(gState.room||'')+' · 需要进群密码');
         if(!gState._inviteErrTold){
           gState._inviteErrTold=true;
-          appendGroupSys('此群需要进群密码。请向群主索取邀请链接(含群与密码)，粘贴到「+ 进群」的邀请链接框再进。');
+          appendGroupSys('此群需要进群密码。请向群主索取邀请链接(含群与密码)，粘贴到「+ 群」的邀请链接框再进。');
         }
         return;
       }
       if(msg.error==='room-full'){
         appendGroupSys('错误:本群已满员('+(msg.max_members||'')+'),暂时无法加入。');
+        unmarkJoinedRoom(gState.room);
         gState.authFailed=true;
         clearTimeout(gState.reconnectTimer);
         return;
@@ -9864,6 +9911,7 @@ function connectGroupWs(){
       appendGroupSys('错误: '+(msg.error||msg.diagnosable||JSON.stringify(msg)));
       if(msg.error==='banned'){
         gState.authFailed=true;
+        unmarkJoinedRoom(gState.room);
         clearTimeout(gState.reconnectTimer);
         appendGroupSys('你已被群主移出本群并禁止再加入。需群主解封后才能重新进群。');
         return;
@@ -9904,6 +9952,7 @@ async function openGroupChat(room){
     sessionTakeOver();
   }
   const roomChanged=gState.room!==room;
+  const prevRoom=gState.room;
   const liveSame= !roomChanged && gState.ws && gState.wsRoom===room && gState.ws.readyState===1 && !gState.replaced && _sessionLeader;
   const switching=roomChanged || !(cur&&cur.kind==='group'&&cur.room===room);
   if(switching){ persistDraft(); clearReply(); toggleChatSearch(false); }
@@ -9924,11 +9973,14 @@ async function openGroupChat(room){
   // 点选不 touch lastTs,避免被顶到列表第一栏
   upsertGroupRoom(room);
   renderSessionList();
-  setCtx('群 · '+room);
+  const bgHint=(isJoinedRoomBg(prevRoom) && prevRoom!==room)
+    ?' · 原群「'+prevRoom+'」仍在后台（点「离开群」才退群）':'';
+  setCtx('群 · '+room+bgHint);
   const head=document.getElementById('chatHead');
   head.classList.add('on');
   setGroupRoomTitle(room);
   document.getElementById('groupMembersBtn').style.display='';
+  const glb=document.getElementById('groupLeaveBtn'); if(glb) glb.style.display='';
   // 切到别的群时,旧语音频道要退(同屏只挂一个频道)
   if(gvState.active && gvState.chatRoom && gvState.chatRoom!==room) leaveGroupVoice();
   const gvb=document.getElementById('groupVoiceBtn'); if(gvb){ gvb.style.display=''; gvb.classList.toggle('on', !!(gvState&&gvState.active&&gvState.chatRoom===room)); }
