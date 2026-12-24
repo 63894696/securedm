@@ -115,6 +115,8 @@ function _isQuietPresence() { return false; }
 function _prepareGroupMsg(m) { return m; }
 function appendGroupMsg() {}
 function playIncoming() {}
+function _isMentionMe() { return false; }
+function _setChatBadge() {}
 function bumpUnread() {}
 function _groupE2EOnJoined() {}
 function _gvLocalHistoryHigh() { return 0; }

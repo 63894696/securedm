@@ -51,6 +51,7 @@ let _sessionLeader = true;
 const document = { title: '' };
 const _unread = { dm: {}, group: {} };
 let cur = null;
+let _titleFlashTimer = null;
 let previewSaved = {};
 function loadGroupRooms() {
   try { return JSON.parse(localStorage.getItem('chatroom_rooms') || '[]'); } catch (e) { return []; }
@@ -60,6 +61,7 @@ function upsertGroupRoom() {}
 function renderSessionList() {}
 function syncTrayUnread() { document.title = unreadTotal() > 0 ? '(' + unreadTotal() + ') 密信' : '密信'; }
 function playIncoming() {}
+function _isMentionMe() { return false; }
 function t(s) { return s; }
 function _prepareGroupMsg(m, room) { m._text = m.body && m.body.text ? m.body.text : 'x'; return m; }
 function _hasSubtle() { return false; }

@@ -299,8 +299,10 @@ def _notify_cfg_defaults() -> dict[str, Any]:
     # 未设铃声路径 = 不响。agent/设置写入本地音频绝对路径后才播放。
     return {
         "ringtone_path": "",
-        "dm": True,      # 有路径时是否对私信响
-        "group": False,  # 有路径时是否对群消息响
+        "builtin": True,  # 内置轻提示音(默认开，私信可感知，无需用户配文件)
+        "dm": True,       # 私信是否响
+        "group": False,   # 普通群消息是否响（@我 另有强提醒，不受此限）
+        "preview": False, # 系统通知是否显示消息正文（默认关：锁屏/通知栏隐私红线）
     }
 
 
@@ -312,10 +314,9 @@ def load_notify_cfg() -> dict[str, Any]:
             if isinstance(raw, dict):
                 if "ringtone_path" in raw:
                     cfg["ringtone_path"] = str(raw.get("ringtone_path") or "").strip()
-                if "dm" in raw:
-                    cfg["dm"] = bool(raw["dm"])
-                if "group" in raw:
-                    cfg["group"] = bool(raw["group"])
+                for k in ("builtin", "dm", "group", "preview"):
+                    if k in raw:
+                        cfg[k] = bool(raw[k])
     except Exception:  # noqa: BLE001
         pass
     return cfg
@@ -334,20 +335,19 @@ def save_notify_cfg(patch: dict[str, Any]) -> dict[str, Any]:
             cfg["ringtone_path"] = str(p.resolve())
         else:
             cfg["ringtone_path"] = ""
-    if "dm" in patch:
-        cfg["dm"] = bool(patch["dm"])
-    if "group" in patch:
-        cfg["group"] = bool(patch["group"])
+    for k in ("builtin", "dm", "group", "preview"):
+        if k in patch:
+            cfg[k] = bool(patch[k])
     try:
         _NOTIFY_CFG_PATH.parent.mkdir(parents=True, exist_ok=True)
         _NOTIFY_CFG_PATH.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
     except Exception as e:  # noqa: BLE001
         return _err("save_failed", f"{type(e).__name__}: {e}")
-    note = "已保存铃声设置。"
-    if not cfg["ringtone_path"]:
-        note += "当前未设铃声文件,来信不响。"
-    else:
-        note += f" 文件: {cfg['ringtone_path']}"
+    note = "已保存提醒设置。"
+    note += " 内置提示音已开。" if cfg["builtin"] else " 内置提示音已关。"
+    note += " 通知正文默认隐藏。" if not cfg["preview"] else " 通知正文已显示（锁屏可见）。"
+    if cfg["ringtone_path"]:
+        note += f" 自定义铃声: {cfg['ringtone_path']}"
     return _ok(cfg, diagnosable=note)
 
 
@@ -359,12 +359,13 @@ def api_notify_settings_get() -> dict[str, Any]:
         "configured": bool(path),
         "exists": bool(path and Path(path).is_file()),
         "audio_url": "/dm/api/ringtone_audio" if path else "",
+        "builtin_audio_url": "/dm/api/builtin_chime",
         "config_path": str(_NOTIFY_CFG_PATH),
-        "note": "未设置 ringtone_path 时不播放。agent 可用 notify_settings / set_ringtone 写入本地音频路径。",
+        "note": "内置提示音默认开启；通知正文默认隐藏。自定义 ringtone_path 优先于内置音，全部仅本机生效。",
     })
 
 
-def api_notify_settings_set(ringtone_path=None, dm=None, group=None) -> dict[str, Any]:
+def api_notify_settings_set(ringtone_path=None, dm=None, group=None, builtin=None, preview=None) -> dict[str, Any]:
     patch: dict[str, Any] = {}
     if ringtone_path is not None:
         patch["ringtone_path"] = ringtone_path
@@ -372,7 +373,38 @@ def api_notify_settings_set(ringtone_path=None, dm=None, group=None) -> dict[str
         patch["dm"] = dm
     if group is not None:
         patch["group"] = group
+    if builtin is not None:
+        patch["builtin"] = builtin
+    if preview is not None:
+        patch["preview"] = preview
     return save_notify_cfg(patch)
+
+
+def _builtin_chime_wav(tier: str = "dm") -> bytes:
+    """本地合成短提示音（纯内存 WAV，无外部资产、无网络请求）。"""
+    import io
+    import math
+    import struct
+    import wave
+
+    notes = [(660, 0.09), (880, 0.12)] if tier != "mention" else [(784, 0.08), (1046, 0.08), (1318, 0.12)]
+    rate = 22050
+    frames = bytearray()
+    for freq, dur in notes:
+        n = int(rate * dur)
+        for i in range(n):
+            t = i / rate
+            env = min(1.0, i / (rate * 0.008)) * max(0.0, 1.0 - i / n)
+            # 轻正弦 + 少量二次谐波，柔和低侵入
+            v = 0.24 * env * (math.sin(2 * math.pi * freq * t) + 0.18 * math.sin(4 * math.pi * freq * t))
+            frames += struct.pack("<h", int(max(-1.0, min(1.0, v)) * 32767))
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(bytes(frames))
+    return buf.getvalue()
 
 
 def _network_cfg_defaults() -> dict[str, Any]:
@@ -6778,7 +6810,14 @@ _PAGE = r"""<!DOCTYPE html>
   .citem.pinned{background:rgba(201,138,75,.06)}
   .citem .meta{min-width:0;flex:1}
   .citem .nm{font-weight:600;font-size:13.5px;display:flex;align-items:center;gap:6px}
+  .citem .cbadge,.head-main .cbadge{flex:none;width:30px;height:30px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;font-size:13px;font-weight:700;line-height:1;user-select:none;cursor:pointer;border:1px solid rgba(0,0,0,.08)}
+  .citem .cbadge.g,.head-main .cbadge.g{border-radius:8px}
+  .citem .cbadge:hover,.head-main .cbadge:hover{filter:brightness(.96)}
   .citem .joined-tag{flex:none;font-size:10px;font-weight:500;color:var(--teal);background:rgba(47,143,131,.10);border:1px solid rgba(47,143,131,.22);border-radius:999px;padding:1px 6px}
+  #badgePicker{position:fixed;z-index:9999;background:#fffdf8;border:1px solid var(--line);border-radius:10px;box-shadow:0 8px 28px rgba(0,0,0,.16);padding:10px;max-width:260px;display:none}
+  #badgePicker .bp-row{display:flex;flex-wrap:wrap;gap:5px;margin:6px 0}
+  #badgePicker .bp-btn{border:1px solid var(--soft-line);background:#fff;border-radius:7px;padding:3px 7px;cursor:pointer;font-size:14px}
+  #badgePicker .bp-btn.on{background:var(--acc);color:#fff;border-color:var(--acc)}
   .citem .pv{font-size:12px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px}
   #chatHead{display:none;padding:9px 14px;border-bottom:1px solid var(--line);background:rgba(251,248,241,.94);align-items:center;gap:10px;min-height:44px;flex-wrap:wrap}
   #chatHead.on{display:flex}
@@ -6984,6 +7023,8 @@ _PAGE = r"""<!DOCTYPE html>
             <button type="button" onclick="closeMoreMenu();delContact()">删除私信</button>
             <button type="button" class="danger" onclick="closeMoreMenu();ignoreContact()">忽略并删除</button>
             <button type="button" onclick="closeMoreMenu();leaveCurrentGroup()">离开当前群</button>
+            <button type="button" onclick="closeMoreMenu();exportCurrentChat('json')">导出当前会话(JSON)</button>
+            <button type="button" onclick="closeMoreMenu();exportCurrentChat('txt')">导出当前会话(TXT)</button>
             <button type="button" onclick="closeMoreMenu();openSettings()">设置</button>
             <button type="button" onclick="closeMoreMenu();openCollabGuide()">协作入门</button>
           </div>
@@ -6994,7 +7035,7 @@ _PAGE = r"""<!DOCTYPE html>
   </div>
   <div id="chat">
     <div id="chatHead">
-      <div class="head-main"><div class="title" id="chatTitle">会话</div><div class="sub" id="chatSub"></div></div>
+      <div class="head-main" style="display:flex;align-items:center;gap:9px"><span id="chatBadge" class="cbadge" style="display:none"></span><div><div class="title" id="chatTitle">会话</div><div class="sub" id="chatSub"></div></div></div>
       <button type="button" id="chatSearchBtn" onclick="toggleChatSearch()" title="在当前会话搜索" style="display:none">搜</button>
       <button type="button" id="groupVoiceBtn" onclick="toggleGroupVoice()" title="进入语音频道(进频即聊)" style="display:none">语音频道</button>
       <button type="button" id="groupMembersBtn" onclick="toggleGroupMembers()" style="display:none">成员</button>
@@ -7264,8 +7305,10 @@ _PAGE = r"""<!DOCTYPE html>
     <button onclick="showOpenApi()" style="background:var(--soft);color:var(--soft-ink)">查看能力清单</button>
   </div>
   <hr style="border:none;border-top:1px solid var(--line);margin:16px 0">
-  <div style="margin:0 0 6px;font-size:13px;color:var(--dim)">来信铃声</div>
-  <div style="font-size:12px;color:var(--dim);margin-bottom:8px;line-height:1.5">默认不响。由本机 agent 或下方填入音频绝对路径后才播放(wav/mp3/ogg 等)。不用我们自带铃声文件。</div>
+  <div style="margin:0 0 6px;font-size:13px;color:var(--dim)">来信提醒与铃声</div>
+  <div style="font-size:12px;color:var(--dim);margin-bottom:8px;line-height:1.5">分级提醒：私信默认轻提示音；普通群默认只记未读不响；群内 @我 强提醒。内置音本地合成，不联网。</div>
+  <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;margin-right:12px;cursor:pointer"><input type="checkbox" id="notifyBuiltin" checked onchange="saveNotifySettings()">内置提示音</label>
+  <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;margin-right:12px;cursor:pointer"><input type="checkbox" id="notifyPreview" onchange="saveNotifySettings()">系统通知显示消息正文（默认关，锁屏隐私）</label>
   <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:6px">
     <input id="ringtonePath" placeholder="例如 C:\\Sounds\\ping.wav" style="flex:1;min-width:220px;background:#fff;border:1px solid var(--soft-line);border-radius:8px;padding:7px 8px;font-size:13px">
     <button onclick="pickRingtoneFile()" style="background:var(--soft);color:var(--soft-ink)" title="用系统对话框选音频">浏览…</button>
@@ -7274,7 +7317,7 @@ _PAGE = r"""<!DOCTYPE html>
     <button onclick="testRingtone()" style="background:var(--soft);color:var(--soft-ink)">试听</button>
   </div>
   <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;margin-right:12px;cursor:pointer"><input type="checkbox" id="notifyDm" checked onchange="saveNotifySettings()">私信响</label>
-  <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;cursor:pointer"><input type="checkbox" id="notifyGroup" onchange="saveNotifySettings()">群消息响</label>
+  <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;cursor:pointer"><input type="checkbox" id="notifyGroup" onchange="saveNotifySettings()">普通群消息响</label>
   <div id="notifyMsg" style="font-size:12px;color:var(--dim);margin-top:6px;word-break:break-all"></div>
   <hr style="border:none;border-top:1px solid var(--line);margin:16px 0">
   <div style="margin:0 0 6px;font-size:13px;color:var(--dim)">后台群常连上限</div>
@@ -7285,6 +7328,13 @@ _PAGE = r"""<!DOCTYPE html>
     <span id="groupWsUsage" style="font-size:12px;color:var(--dim)"></span>
   </div>
   <div id="groupWsCapMsg" style="font-size:12px;color:var(--dim);word-break:break-all"></div>
+  <hr style="border:none;border-top:1px solid var(--line);margin:16px 0">
+  <div style="margin:0 0 6px;font-size:13px;color:var(--dim)">本机聊天记录备份</div>
+  <div style="font-size:12px;color:var(--dim);margin-bottom:8px;line-height:1.5">密信无云端备份，本地库丢失即不可恢复。可把全部私信导出为 JSON 存档；群聊仅导出当前已打开群从中继同步的历史（≤500 条）。导出文件为明文，请自行妥善保存或加密。</div>
+  <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:6px">
+    <button onclick="exportAllDmBackup()" style="background:var(--acc);border:none;color:#fff;padding:7px 12px;border-radius:8px;cursor:pointer">导出全部私信备份(JSON)</button>
+    <span id="exportMsg" style="font-size:12px;color:var(--dim)"></span>
+  </div>
   <hr style="border:none;border-top:1px solid var(--line);margin:16px 0">
   <div style="margin:0 0 6px;font-size:13px;color:var(--dim)">拒收名单(反轰炸)</div>
   <div style="font-size:12px;color:var(--dim);margin-bottom:8px;line-height:1.5">忽略并删除后写入本机名单;同名再连会被拒。短时密集来信会自动静音会话(默认 60 秒内 ≥20 条静音 5 分钟)。</div>
@@ -7851,7 +7901,7 @@ async function syncTrayUnread(){
       await window.__TAURI__.core.invoke('set_tray_hint',{unread:n});
     }
   }catch(e){}
-  try{document.title=n>0?('('+n+') '+t('密信')):t('密信');}catch(e){}
+  try{ if(!_titleFlashTimer) document.title=n>0?('('+n+') '+t('密信')):t('密信'); }catch(e){}
 }
 function loadPins(){try{return JSON.parse(localStorage.getItem('session_pins')||'{"dm":[],"group":[]}');}catch(e){return{dm:[],group:[]};}}
 function savePins(p){localStorage.setItem('session_pins',JSON.stringify(p));}
@@ -7869,6 +7919,77 @@ function togglePin(kind,id,ev){
   const i=arr.map(String).indexOf(s);
   if(i>=0) arr.splice(i,1); else arr.unshift(s);
   savePins(p);renderSessionList();
+}
+// ── 本地确定性徽标 + 可选本地标签色/emoji（不上传、不同步、不广播）────────
+const BADGE_KEY='securedm_session_badges';
+const BADGE_COLORS=['#2f8f83','#c98a4b','#6b7f9e','#9b6f8e','#6d8c5a','#b06a5b','#4f8296','#8c7a52'];
+const BADGE_EMOJIS=['','🔒','💬','📌','⭐','🎯','🧩','🌿','🔥','🎨','🛠️','📚'];
+function _badgeHash(s){let h=2166136261;for(let i=0;i<String(s||'').length;i++){h^=String(s).charCodeAt(i);h=Math.imul(h,16777619);}return h>>>0;}
+function loadBadgePrefs(){try{const o=JSON.parse(localStorage.getItem(BADGE_KEY)||'{}');return (o&&typeof o==='object'&&!Array.isArray(o))?o:{};}catch(e){return {};}}
+function saveBadgePrefs(o){try{localStorage.setItem(BADGE_KEY,JSON.stringify(o||{}));}catch(e){}}
+function _badgeHtml(kind, id, name){
+  const key=kind+':'+id;
+  const prefs=loadBadgePrefs()[key]||{};
+  const colorIdx=_badgeHash(key)%BADGE_COLORS.length;
+  const bg=(typeof prefs.color==='number'&&BADGE_COLORS[prefs.color])?BADGE_COLORS[prefs.color]:BADGE_COLORS[colorIdx];
+  const emoji=BADGE_EMOJIS.indexOf(prefs.emoji)>=0?prefs.emoji:'';
+  let ch=emoji;
+  if(!ch){
+    const s=String(name||'').trim();
+    ch=s?Array.from(s)[0].toUpperCase():(kind==='group'?'群':'信');
+  }
+  const tip=kind==='group'?'群聊':'私信';
+  return '<span class="cbadge'+(kind==='group'?' g':'')+'" data-badge="'+esc(key)+'" data-name="'+esc(name||'')+'" title="'+esc(tip+' · '+t('点击设置本地徽标'))+'" style="background:'+bg+';color:#fff">'+esc(ch)+'</span>';
+}
+function _setChatBadge(kind, id, name){
+  const el=document.getElementById('chatBadge');if(!el)return;
+  if(!id){el.style.display='none';return;}
+  el.outerHTML=_badgeHtml(kind,id,name).replace('class="cbadge','id="chatBadge" class="cbadge');
+  const nb=document.getElementById('chatBadge');
+  if(nb)nb.style.display='inline-flex';
+}
+let _badgePickerTarget=null;
+function openBadgePicker(ev, key){
+  ev.stopPropagation();
+  const parts=String(key||'').split(':');
+  const kind=parts[0],id=parts.slice(1).join(':');
+  _badgePickerTarget={kind,id,name:ev.currentTarget.getAttribute('data-name')||id};
+  let box=document.getElementById('badgePicker');
+  if(!box){
+    box=document.createElement('div');box.id='badgePicker';document.body.appendChild(box);
+    document.addEventListener('click',()=>{try{document.getElementById('badgePicker').style.display='none';}catch(e){}});
+  }
+  const prefs=loadBadgePrefs()[key]||{};
+  const emojis=BADGE_EMOJIS.map(e=>'<button type="button" class="bp-btn'+((prefs.emoji||'')===e?' on':'')+'" data-emoji="'+esc(e)+'">'+(e?esc(e):'A–Z')+'</button>').join('');
+  const colors='<button type="button" class="bp-btn'+(!prefs.color?' on':'')+'" data-color="">默认</button>'+BADGE_COLORS.map((c,i)=>'<button type="button" class="bp-btn'+((prefs.color|0)===i?' on':'')+'" data-color="'+i+'" style="background:'+c+';color:#fff">●</button>').join('');
+  box.innerHTML='<div style="font-size:12px;font-weight:600">'+esc(t('本地徽标（不同步给任何人）'))+'</div>'
+    +'<div class="bp-row">'+emojis+'</div><div class="bp-row">'+colors+'</div>'
+    +'<div style="font-size:11px;color:var(--dim)">'+esc(t('仅存本机，不上传、不广播'))+'</div>';
+  box.querySelectorAll('[data-emoji]').forEach(b=>b.onclick=(e)=>{
+    e.stopPropagation();setBadgePref(key,{emoji:b.dataset.emoji});
+  });
+  box.querySelectorAll('[data-color]').forEach(b=>b.onclick=(e)=>{
+    e.stopPropagation();setBadgePref(key,{color:b.dataset.color});
+  });
+  box.style.display='block';
+  const r=ev.currentTarget.getBoundingClientRect();
+  box.style.left=Math.min(window.innerWidth-275,Math.max(8,r.left))+'px';
+  box.style.top=Math.min(window.innerHeight-190,r.bottom+6)+'px';
+}
+function setBadgePref(key, patch){
+  const all=loadBadgePrefs();
+  const cur=all[key]||{};
+  Object.assign(cur,patch);
+  if(!cur.emoji && (cur.color==null || cur.color==='')) delete all[key];
+  else all[key]=cur;
+  saveBadgePrefs(all);
+  try{document.getElementById('badgePicker').style.display='none';}catch(e){}
+  renderSessionList();
+  try{
+    if(_badgePickerTarget && (_badgePickerTarget.kind+':'+_badgePickerTarget.id)===key){
+      _setChatBadge(_badgePickerTarget.kind,_badgePickerTarget.id,_badgePickerTarget.name);
+    }
+  }catch(e){}
 }
 function renderSessionList(){
   const cl=document.getElementById('clist');if(!cl)return;
@@ -7918,8 +8039,10 @@ function renderSessionList(){
       : t('切换会话不会退群；服务端离线宽限约90秒，点「离开群」才立即退群');
     const bgTag=(it.kind==='group' && !liveGroup && isJoinedRoomBg(it.room))
       ? ' <span class="joined-tag" title="'+esc(bgTip)+'">'+esc(t('已加入·后台'))+'</span>' : '';
-    d.innerHTML='<span class="badge'+(it.kind==='group'?' g':'')+'">'+(it.kind==='group'?'群':'信')+'</span><div class="meta"><div class="nm">'+esc(it.name)+bgTag+(it.muted?' <span style="color:var(--warn);font-size:11px">静音</span>':'')+'</div><div class="pv"'+pvStyle+'>'+esc(it.preview||'')+'</div></div>'+ub+pinBtn;
+    d.innerHTML=_badgeHtml(it.kind,it.id,it.name)+'<div class="meta"><div class="nm">'+esc(it.name)+bgTag+(it.muted?' <span style="color:var(--warn);font-size:11px">静音</span>':'')+'</div><div class="pv"'+pvStyle+'>'+esc(it.preview||'')+'</div></div>'+ub+pinBtn;
     d.onclick=()=>{ if(it.kind==='group') openGroupChat(it.room); else openChat(it.ct); };
+    const bb=d.querySelector('.cbadge');
+    if(bb) bb.onclick=(ev)=>openBadgePicker(ev, it.kind+':'+it.id);
     const pb=d.querySelector('.pinbtn');
     if(pb) pb.onclick=(ev)=>togglePin(it.kind, it.id, ev);
     cl.appendChild(d);
@@ -8193,6 +8316,7 @@ async function openChat(ct, isRefresh){
   setCtx('私信 · '+(ct.display_name||ct.contact_id)+gHint);
   const head=document.getElementById('chatHead');
   if(head){head.classList.add('on');document.getElementById('chatTitle').textContent=ct.display_name||('联系人'+ct.contact_id);document.getElementById('chatSub').textContent='E2E 私信';document.getElementById('groupMembersBtn').style.display='none';const gvb=document.getElementById('groupVoiceBtn');if(gvb)gvb.style.display='none';const glb=document.getElementById('groupLeaveBtn');if(glb)glb.style.display='none';}
+  _setChatBadge('dm',ct.contact_id,ct.display_name||('联系人'+ct.contact_id));
   _gvShowHeadPlan(false);
   hideTaskRail();
   setComposerMode('dm');
@@ -8276,7 +8400,7 @@ async function openChat(ct, isRefresh){
   }else if(ban){ban.remove();}
   if(isRefresh && _newThem){
     const lastThem=(r.output.messages||[]).filter(m=>m.dir==='them').slice(-1)[0];
-    playIncoming('dm', lastThem&&lastThem.text);
+    playIncoming('dm', lastThem&&lastThem.text, {sessionKey:'dm:'+ct.contact_id, contact_id:ct.contact_id});
     // 当前会话正在看:清未读;new_inbound 仅作 agent 事件,不叠角标
     clearUnread('dm', ct.contact_id);
   }
@@ -8582,6 +8706,7 @@ function leaveCurrentGroup(){
   const list=loadGroupRooms().filter(x=>x.room!==room);saveGroupRooms(list);
   cur=null;renderSessionList();
   document.getElementById('chatHead').classList.remove('on');
+  _setChatBadge('','','');
   const gvb=document.getElementById('groupVoiceBtn'); if(gvb) gvb.style.display='none';
   const glb=document.getElementById('groupLeaveBtn'); if(glb) glb.style.display='none';
   _gvShowHeadPlan(false);
@@ -9136,7 +9261,7 @@ function pauseGroupSession(){
   /* 切回私信时不断开群 WS,仅清 UI 绑定;后台仍可收预览 */
   gState.uiBound=false;
 }
-const gState={ws:null,wsRoom:'',room:'',id:null,displayName:'',pendingInvite:'',inviteKey:'',members:{},lastSeq:0,uiBound:false,msgIds:new Set(),reconnectTimer:null,switching:false,connGen:0,owner:'',muted:new Set(),hasInvite:false,banned:[],replaced:false,announcedJoin:false,historyAnnounced:false,joinBurst:0,joinBurstAt:0,joinedRooms:loadJoinedRooms()};
+const gState={ws:null,wsRoom:'',room:'',id:null,displayName:'',pendingInvite:'',inviteKey:'',members:{},lastSeq:0,uiBound:false,msgIds:new Set(),reconnectTimer:null,switching:false,connGen:0,owner:'',muted:new Set(),hasInvite:false,banned:[],replaced:false,announcedJoin:false,historyAnnounced:false,joinBurst:0,joinBurstAt:0,joinedRooms:loadJoinedRooms(),exportLog:[]};
 function setGroupRoomTitle(room){
   const title=document.getElementById('chatTitle');
   if(!title) return;
@@ -9145,6 +9270,7 @@ function setGroupRoomTitle(room){
   const clear=t('全员离开后清空');
   const head=(typeof LANG!=='undefined' && LANG==='en') ? 'Group · ' : '群 · ';
   title.innerHTML=head+esc(r)+'<span class="room-hint" title="'+esc(tip)+'">· '+esc(clear)+'</span>';
+  _setChatBadge('group',r,r);
 }
 function setGroupConnectedSub(extra){
   const sub=document.getElementById('chatSub');
@@ -9497,6 +9623,12 @@ async function _prepareGroupMsg(m, room){
   m._text=(b&&b.text!==undefined)?b.text:JSON.stringify(b);
   return m;
 }
+function _recordGroupExport(mm){
+  if(!mm||!gState.exportLog)return;
+  if(mm.seq!=null && gState.exportLog.some(x=>x.seq===mm.seq))return;
+  gState.exportLog.push({seq:mm.seq,ts:mm.ts,user_id:mm.user_id,display_name:mm.display_name,text:mm._text});
+  if(gState.exportLog.length>2000)gState.exportLog.splice(0,gState.exportLog.length-2000);
+}
 function appendGroupSys(t, opts){
   if(!gState.uiBound)return;
   const box=document.getElementById('msgs');
@@ -9833,6 +9965,7 @@ function connectGroupWs(){
         const mm=await _prepareGroupMsg(_m, gState.room);
         if(!mm) continue;
         if(mm._verified===false){ if(gState.uiBound) appendGroupSys('⚠️ 已忽略一条签名无效的历史消息（疑似冒充）'); continue; }
+        _recordGroupExport(mm);
         appendGroupMsg(mm,{history:true});
       }
       if(msg.last_seq!=null && msg.last_seq>gState.lastSeq) gState.lastSeq=msg.last_seq;
@@ -9862,10 +9995,12 @@ function connectGroupWs(){
         if(gState.uiBound) appendGroupSys('⚠️ 已忽略一条签名无效的消息（疑似冒充）');
       }else if(mm){
         const seen=mm.seq!=null&&gState.msgIds.has(mm.seq);
+        _recordGroupExport(mm);
         appendGroupMsg(mm);renderSessionList();
         if(!seen&&gState.id&&mm.user_id!==gState.id.user_id){
           const gtxt=(typeof mm._text==='string')?mm._text:'';
-          playIncoming('group', gtxt);
+          const mention=_isMentionMe(gtxt);
+          playIncoming(mention?'mention':'group', gtxt, {sessionKey:'group:'+gState.room, chatKind:'group', room:gState.room});
           if(!(gState.uiBound&&cur&&cur.kind==='group'&&cur.room===gState.room)) bumpUnread('group',gState.room,1);
         }
       }
@@ -10106,7 +10241,10 @@ function _openBgGroup(room){
         if(ent){ ent.preview=(mm._text||'').slice(0,120); ent.lastTs=Date.now(); saveGroupRooms(list); }
       }catch(e){}
       bumpUnread('group',room,1);
-      if(!C.muted.has(msg.user_id)) playIncoming('group',mm._text);
+      const mention=_isMentionMe(mm._text);
+      if(mention || !C.muted.has(msg.user_id)){
+        playIncoming(mention?'mention':'group', mm._text, {sessionKey:'group:'+room, chatKind:'group', room:room});
+      }
       renderSessionList();
     }else if(msg.type==='member-joined'||msg.type==='member-online'){
       C.members[msg.user_id]={user_id:msg.user_id,display_name:msg.display_name,online:true,is_bot:!!msg.is_bot,
@@ -10172,6 +10310,7 @@ async function openGroupChat(room){
   // 仅换群间才清空历史去重;断线重进同一群不得清,否则会反复「已加入/同步历史」
   if(roomChanged){
     gState.msgIds=new Set();
+    gState.exportLog=[];
     gState.members={};
     gState.lastSeq=0;
     gState.announcedJoin=false;
@@ -10531,6 +10670,59 @@ function saveGroupWsCap(){
   try{_syncGroupPool();}catch(e){}
   if(m){m.style.color='var(--ok)';m.textContent='已保存，当前 '+_activeWsSlots()+'/'+n+' 条';}
   const usage=document.getElementById('groupWsUsage');if(usage)usage.textContent='当前 '+_activeWsSlots()+'/'+n+' 条';
+}
+// ── 本地聊天记录导出/备份（明文文件由浏览器直接下到本机，不经任何服务器）────────
+function _downloadLocalFile(name, text, mime){
+  const blob=new Blob([text],{type:mime||'application/json;charset=utf-8'});
+  const url=URL.createObjectURL(blob);
+  const a=document.createElement('a');a.href=url;a.download=name;document.body.appendChild(a);a.click();
+  setTimeout(()=>{try{URL.revokeObjectURL(url);a.remove();}catch(e){}},1000);
+}
+function _safeFileName(s){return Array.from(String(s||'')).filter(c=>/[A-Za-z0-9_\-\u4e00-\u9fff]/.test(c)).join('').slice(0,48)||'chat';}
+function _fmtExportTs(ts){
+  const ms=_parseMsgTs(ts);
+  if(!Number.isFinite(ms))return String(ts||'');
+  const d=new Date(ms);
+  return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')+' '+_fmtClock(ms);
+}
+async function exportCurrentChat(format){
+  if(!cur){alert('请先打开一个会话');return;}
+  const fmt=format==='txt'?'txt':'json';
+  let payload=null;
+  if(cur.kind==='group'){
+    const room=cur.room;
+    payload={app:'SecureDM',kind:'group',room:room,scope:'当前已从中继同步的历史（≤500条）',exported_at:new Date().toISOString(),
+      messages:(gState.room===room?gState.exportLog:[]).slice()};
+  }else{
+    const r=await api('/dm/api/history?contact='+encodeURIComponent(cur.contact_id));
+    if(!r.ok||!r.output){alert('导出失败:'+((r&&(r.error||r.diagnosable))||'未知错误'));return;}
+    payload={app:'SecureDM',kind:'dm',contact_id:cur.contact_id,display_name:cur.display_name,exported_at:new Date().toISOString(),
+      messages:(r.output.messages||[]).map(m=>({dir:m.dir,text:m.text,ts:m.ts,id:m.id,kind:m.kind}))};
+  }
+  const base='securedm-'+(cur.kind==='group'?'group-':'dm-')+_safeFileName(cur.kind==='group'?cur.room:(cur.display_name||cur.contact_id))+'-'+new Date().toISOString().slice(0,10);
+  if(fmt==='txt'){
+    const head='SecureDM 导出 · '+(cur.kind==='group'?'群 '+cur.room:'私信 '+(cur.display_name||cur.contact_id))+' · 明文\n';
+    const lines=payload.messages.map(m=>'['+_fmtExportTs(m.ts)+'] '+(m.dir==='me'?'我':(m.display_name||m.user_id||'对方'))+': '+(m.text||''));
+    _downloadLocalFile(base+'.txt',head+lines.join('\n')+'\n','text/plain;charset=utf-8');
+  }else{
+    _downloadLocalFile(base+'.json',JSON.stringify(payload,null,2));
+  }
+  try{const m=document.getElementById('exportMsg');if(m){m.style.color='var(--ok)';m.textContent='已导出 '+payload.messages.length+' 条到本机';}}catch(e){}
+}
+async function exportAllDmBackup(){
+  const m=document.getElementById('exportMsg');
+  const out={app:'SecureDM',kind:'dm-backup',exported_at:new Date().toISOString(),contacts:[]};
+  for(const ct of (_dmContacts||[])){
+    try{
+      const r=await api('/dm/api/history?contact='+encodeURIComponent(ct.contact_id));
+      if(r.ok&&r.output){
+        out.contacts.push({contact_id:ct.contact_id,display_name:ct.display_name,
+          messages:(r.output.messages||[]).map(x=>({dir:x.dir,text:x.text,ts:x.ts,id:x.id,kind:x.kind}))});
+      }
+    }catch(e){}
+  }
+  _downloadLocalFile('securedm-dm-backup-'+new Date().toISOString().slice(0,10)+'.json',JSON.stringify(out,null,2));
+  if(m){m.style.color='var(--ok)';m.textContent='已导出 '+out.contacts.length+' 个私信会话（明文，仅本机）';}
 }
 let _collabCache={seats:[],at_aliases:[],pack_slot_aliases:[],active_pack_id:''};
 let _collabBindLane=null;
@@ -11213,9 +11405,49 @@ async function maybeOfferCollabGuide(){
     }
   }catch(e){}
 }
-let _notifyCfg={ringtone_path:'',dm:true,group:false,configured:false};
+let _notifyCfg={ringtone_path:'',builtin:true,dm:true,group:false,preview:false,configured:false};
 let _notifyAudio=null;
 let _notifyLastAt=0;
+let _notifyLastTier='';
+let _titleFlashTimer=null;
+let _titleFlashUntil=0;
+function _titleFlashStop(){
+  if(_titleFlashTimer){clearInterval(_titleFlashTimer);_titleFlashTimer=null;}
+  try{syncTrayUnread();}catch(e){}
+}
+function _titleFlashStart(){
+  // 强提醒(@我)：标题栏闪烁最多 8 秒，回前台或点通知立即停止
+  _titleFlashUntil=Date.now()+8000;
+  if(_titleFlashTimer)return;
+  let on=true;
+  _titleFlashTimer=setInterval(()=>{
+    if(Date.now()>_titleFlashUntil){_titleFlashStop();return;}
+    on=!on;
+    try{document.title=on?t('密信 · @我'):t('密信');}catch(e){}
+  },900);
+}
+try{window.addEventListener('focus',_titleFlashStop);}catch(e){}
+function _isMentionMe(text){
+  const s=String(text||'');
+  if(s.indexOf('@')<0)return false;
+  const names=[gState.displayName,window._activeUser,(gState.id&&gState.id.user_id)].filter(Boolean);
+  for(const n of names){
+    const at=s.indexOf('@'+n);
+    if(at<0)continue;
+    const after=s.charAt(at+1+n.length);
+    if(!after||!/[A-Za-z0-9_\u4e00-\u9fff]/.test(after))return true;
+  }
+  return false;
+}
+function _playNotifyAudio(url){
+  try{
+    if(!_notifyAudio)_notifyAudio=new Audio();
+    _notifyAudio.src=url;
+    _notifyAudio.currentTime=0;
+    const p=_notifyAudio.play();
+    if(p&&p.catch)p.catch(()=>{});
+  }catch(e){}
+}
 async function loadNotifySettings(){
   const r=await api('/dm/api/notify_settings');
   const m=document.getElementById('notifyMsg');
@@ -11225,9 +11457,13 @@ async function loadNotifySettings(){
   const pathEl=document.getElementById('ringtonePath');
   const dmEl=document.getElementById('notifyDm');
   const gEl=document.getElementById('notifyGroup');
+  const bEl=document.getElementById('notifyBuiltin');
+  const pEl=document.getElementById('notifyPreview');
   if(pathEl)pathEl.value=_notifyCfg.ringtone_path||'';
   if(dmEl)dmEl.checked=!!_notifyCfg.dm;
   if(gEl)gEl.checked=!!_notifyCfg.group;
+  if(bEl)bEl.checked=_notifyCfg.builtin!==false;
+  if(pEl)pEl.checked=!!_notifyCfg.preview;
   if(m){
     m.style.color='var(--dim)';
     const en=(typeof LANG!=='undefined' && LANG==='en');
@@ -11235,7 +11471,7 @@ async function loadNotifySettings(){
       const miss=('exists' in _notifyCfg&&!_notifyCfg.exists);
       m.textContent=(miss?(en?'File missing: ':t('文件不存在: ')):(en?'Configured: ':t('已配置: ')))+_notifyCfg.ringtone_path;
     }else{
-      m.textContent=t('未配置铃声 — 来信不响');
+      m.textContent=t('使用内置提示音（私信默认响，群默认不响）');
     }
   }
 }
@@ -11243,7 +11479,9 @@ async function saveNotifySettings(){
   const path=(document.getElementById('ringtonePath')||{}).value||'';
   const dm=!!(document.getElementById('notifyDm')||{}).checked;
   const group=!!(document.getElementById('notifyGroup')||{}).checked;
-  const r=await api('/dm/api/notify_settings',{method:'POST',body:JSON.stringify({ringtone_path:path,dm,group})});
+  const builtin=!!(document.getElementById('notifyBuiltin')||{}).checked;
+  const preview=!!(document.getElementById('notifyPreview')||{}).checked;
+  const r=await api('/dm/api/notify_settings',{method:'POST',body:JSON.stringify({ringtone_path:path,dm,group,builtin,preview})});
   const m=document.getElementById('notifyMsg');
   if(m){m.style.color=r.ok?'var(--ok)':'var(--bad)';m.textContent=r.diagnosable||r.error||(r.ok?'已保存':'失败');}
   if(r.ok) loadNotifySettings();
@@ -11266,39 +11504,59 @@ async function pickRingtoneFile(){
     await saveNotifySettings();
   }catch(e){alert('选文件失败:'+(e&&e.message?e.message:e));}
 }
-function playIncoming(kind, preview){
+function playIncoming(kind, preview, opts){
+  // kind: 'dm' | 'group' | 'mention'；opts: {sessionKey, chatKind, room, contact_id}
+  const o=opts||{};
+  const tier=kind==='mention'?'mention':(kind==='dm'?'dm':'group');
   const now=Date.now();
-  if(now-_notifyLastAt<1200)return; // 防刷屏连响
-  _notifyLastAt=now;
-  // 窗口在后台/托盘:系统通知 + 任务栏闪烁(不依赖铃声配置)
-  osNotifyIncoming(kind, preview);
-  if(!_notifyCfg.configured&&!_notifyCfg.ringtone_path)return;
-  if(kind==='dm'&&_notifyCfg.dm===false)return;
-  if(kind==='group'&&!_notifyCfg.group)return;
-  try{
-    const url=appPath('/dm/api/ringtone_audio?token='+encodeURIComponent(TOKEN||''));
-    if(!_notifyAudio)_notifyAudio=new Audio();
-    _notifyAudio.src=url;
-    _notifyAudio.currentTime=0;
-    const p=_notifyAudio.play();
-    if(p&&p.catch)p.catch(()=>{});
-  }catch(e){}
+  if(now-_notifyLastAt<1200 && !(tier==='mention' && _notifyLastTier!=='mention'))return; // 防刷屏连响，强提醒可打断弱提醒
+  _notifyLastAt=now;_notifyLastTier=tier;
+  // 窗口在后台/托盘:系统通知 + 任务栏闪烁(仅私信/@我；普通群默认不抢注意力)
+  osNotifyIncoming(kind, preview, o);
+  if(tier==='mention'){
+    _titleFlashStart();
+    _playNotifyAudio(appPath('/dm/api/builtin_chime?tier=mention&token='+encodeURIComponent(TOKEN||'')));
+    return;
+  }
+  if(tier==='dm' && _notifyCfg.dm===false)return;
+  if(tier==='group' && !_notifyCfg.group)return;
+  if(_notifyCfg.configured){
+    _playNotifyAudio(appPath('/dm/api/ringtone_audio?token='+encodeURIComponent(TOKEN||'')));
+  }else if(_notifyCfg.builtin!==false){
+    _playNotifyAudio(appPath('/dm/api/builtin_chime?tier=dm&token='+encodeURIComponent(TOKEN||'')));
+  }
 }
-async function osNotifyIncoming(kind, preview){
-  const title=kind==='group'?'密信 · 群消息':'密信 · 新私信';
-  const body=String(preview||'你有一条新消息').slice(0,80);
-  try{
-    if(window.__TAURI__&&window.__TAURI__.core&&window.__TAURI__.core.invoke){
-      await window.__TAURI__.core.invoke('flash_for_attention',{});
-    }
-  }catch(e){}
+async function osNotifyIncoming(kind, preview, opts){
+  const o=opts||{};
+  const tier=kind==='mention'?'mention':(kind==='dm'?'dm':'group');
+  const title=tier==='mention'?'密信 · 群内 @我':(tier==='group'?'密信 · 群消息':'密信 · 新私信');
+  // 隐私红线：正文默认不进系统通知（锁屏/通知栏可见），用户主动开启才显示摘要
+  const body=_notifyCfg.preview
+    ? String(preview||'你有一条新消息').slice(0,80)
+    : (tier==='mention'?'你在群聊中被 @ 了':(tier==='group'?'你有一条新群消息':'你有一条新私信'));
+  if(tier!=='group'){
+    try{
+      if(window.__TAURI__&&window.__TAURI__.core&&window.__TAURI__.core.invoke){
+        await window.__TAURI__.core.invoke('flash_for_attention',{});
+      }
+    }catch(e){}
+  }
   try{
     if(!('Notification' in window)) return;
     if(Notification.permission==='default') await Notification.requestPermission();
     if(Notification.permission!=='granted') return;
     if(!(document.hidden || !document.hasFocus())) return;
-    const n=new Notification(title,{body, silent:true, tag:'mixin-incoming'});
-    n.onclick=()=>{try{window.focus();}catch(e){} try{n.close();}catch(e){}};
+    const key=String(o.sessionKey||'general').replace(/[^A-Za-z0-9_:-]/g,'').slice(0,64);
+    const tag='mixin-'+tier+'-'+key;
+    const n=new Notification(title,{body, silent:true, tag});
+    n.onclick=()=>{
+      try{window.focus();}catch(e){}
+      try{
+        if(o.chatKind==='group' && o.room) openGroupChat(o.room);
+        else if(o.contact_id!=null) openChat({contact_id:o.contact_id});
+      }catch(e){}
+      try{n.close();}catch(e){}
+    };
   }catch(e){}
 }
 function _fmtBurnLeft(sec){
@@ -11417,13 +11675,13 @@ function scheduleBurn(el, ttlSec, deleteAt){
   attachTimedUi(el,{dir:'me',ttl:ttlSec,delete_at:deleteAt,ts:null});
 }
 function testRingtone(){
-  if(!(document.getElementById('ringtonePath')||{}).value){
-    const m=document.getElementById('notifyMsg');
-    if(m){m.style.color='var(--bad)';m.textContent='先填铃声路径并保存';}
-    return;
+  const p=(document.getElementById('ringtonePath')||{}).value||'';
+  if(p){
+    _notifyCfg.configured=true;_notifyCfg.ringtone_path=p;
+    playIncoming('dm');
+  }else{
+    _playNotifyAudio(appPath('/dm/api/builtin_chime?tier=dm&token='+encodeURIComponent(TOKEN||'')));
   }
-  _notifyCfg.configured=true;_notifyCfg.ringtone_path=(document.getElementById('ringtonePath')||{}).value;
-  _notifyCfg.dm=true;playIncoming('dm');
 }
 async function loadOpenApiSettings(){
   const m=document.getElementById('openApiMsg');
@@ -14002,6 +14260,16 @@ class DMHandler(BaseHTTPRequestHandler):
         if path in ("/dm/api/collab", "/dm/api/collab_bus"):
             room = (q.get("room") or [""])[0]
             return self._json(api_collab_get(room))
+        if path == "/dm/api/builtin_chime":
+            tier = (q.get("tier") or ["dm"])[0]
+            data = _builtin_chime_wav("mention" if tier == "mention" else "dm")
+            self.send_response(200)
+            self.send_header("Content-Type", "audio/wav")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "public, max-age=3600")
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if path == "/dm/api/ringtone_audio":
             cfg = load_notify_cfg()
             rp = cfg.get("ringtone_path") or ""
@@ -14111,6 +14379,8 @@ class DMHandler(BaseHTTPRequestHandler):
                 ringtone_path=req.get("ringtone_path", req.get("path")),
                 dm=req["dm"] if "dm" in req else None,
                 group=req["group"] if "group" in req else None,
+                builtin=req["builtin"] if "builtin" in req else None,
+                preview=req["preview"] if "preview" in req else None,
             ))
         if path in ("/dm/api/network_settings", "/dm/api/network"):
             return self._json(api_network_settings_set(
