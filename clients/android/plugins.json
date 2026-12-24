@@ -1,0 +1,9 @@
+[
+  {
+    "pkg": "com.babelspan.securedm",
+    "class": "SecureDmBridge",
+    "name": "SecureDmBridge",
+    "methods": ["saveConfig", "getConfig", "notify", "lock", "getDeviceInfo"],
+    "listenerMethods": []
+  }
+]

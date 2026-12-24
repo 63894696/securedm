@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>密信 · Android</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+  <header>
+    <h1 id="headTitle">密信</h1>
+    <span class="sub" id="headSub">本机 hub</span>
+    <button type="button" class="sm" id="btnBack" hidden>返回</button>
+    <button type="button" class="sm" id="btnSettings">设置</button>
+  </header>
+
+  <main>
+    <section id="setupView">
+      <div class="card">
+        <h2>连接你自己的 hub</h2>
+        <p class="muted">安卓端不托管你的会话；凭据仅存本机 Android Keystore，聊天库与身份留在你自有的 hub。</p>
+        <label>Hub 地址（局域网或 Tailscale）</label>
+        <input id="hubUrl" placeholder="http://192.168.0.101:18802" value="http://192.168.0.101:18802" autocomplete="off">
+        <label>访问令牌</label>
+        <input id="hubToken" type="password" placeholder="粘贴本机 hub 令牌" autocomplete="off">
+        <div class="row" style="margin-top:12px">
+          <button type="button" class="pri" id="btnConnect">连接并保存</button>
+          <button type="button" id="btnLock">锁定 App</button>
+        </div>
+        <div id="setupMsg" class="muted" style="margin-top:10px"></div>
+      </div>
+    </section>
+
+    <section id="listView" hidden>
+      <div class="row" style="margin-bottom:12px">
+        <button type="button" class="sm" id="btnInvite">生成私信邀请</button>
+        <button type="button" class="sm" id="btnAdd">添加联系人</button>
+        <button type="button" class="sm" id="btnRefresh">刷新</button>
+      </div>
+      <div id="contacts"></div>
+    </section>
+
+    <section id="chatView" hidden>
+      <div class="card" style="padding:10px 12px"><b id="chatName"></b></div>
+      <div class="msgs" id="msgs"></div>
+    </section>
+  </main>
+
+  <div class="composer" id="composer" hidden>
+    <input id="in" placeholder="输入消息…" autocomplete="off">
+    <button type="button" class="pri" id="btnSend">发送</button>
+  </div>
+</div>
+<script src="app.js"></script>
+</body>
+</html>

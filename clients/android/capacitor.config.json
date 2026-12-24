@@ -1,0 +1,9 @@
+{
+  "appId": "com.babelspan.securedm",
+  "appName": "密信",
+  "webDir": "www",
+  "server": {
+    "androidScheme": "http",
+    "cleartext": true
+  }
+}

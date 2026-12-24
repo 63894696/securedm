@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">密信</string>
+    <string name="title_activity_main">密信</string>
+    <string name="package_name">com.babelspan.securedm</string>
+    <string name="custom_url_scheme">com.babelspan.securedm</string>
+</resources>
