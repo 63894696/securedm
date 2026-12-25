@@ -72,12 +72,12 @@ cargo run
 | `VOICE_X402_ENABLED` | `0` | 显式启用 Base Sepolia 测试网付款；代码不支持主网 |
 | `VOICE_X402_PAY_TO` | — | Base Sepolia 收款 EVM 地址；仅使用测试 USDC |
 | `VOICE_X402_FACILITATOR_URL` | `https://x402.org/facilitator` | 测试网 facilitator；生产环境不得沿用 |
-| `VOICE_X402_PUBLIC_ORIGIN` | `https://www.babelspan.com` | 充值页的公开 origin；与实际支付 API 地址保持一致 |
+| `VOICE_X402_PUBLIC_ORIGIN` | `https://dm.babelspan.com` | 充值页的公开 origin；与实际支付 API 地址保持一致 |
 | `VOICE_X402_PAYER_ORDER_MAX` | `5` | 同一 payer 的 24 小时 x402 订单上限 |
 | `VOICE_X402_MCP_INTERNAL_TOKEN` | — | MCP 与门户共享的随机内部 API 令牌；必须仅由 loopback 调用，勿提交到仓库 |
 | `VOICE_X402_MCP_HOST` / `VOICE_X402_MCP_PORT` | `127.0.0.1` / `18822` | MCP 服务监听地址；只应绑定 loopback |
 | `VOICE_X402_MCP_PORTAL_URL` | `http://127.0.0.1:18821` | MCP 调用门户内部 API 的 loopback 地址 |
-| `VOICE_X402_MCP_PUBLIC_URL` | `https://www.babelspan.com/voice-pay/mcp` | MCP 客户端使用的外部地址 |
+| `VOICE_X402_MCP_PUBLIC_URL` | `https://dm.babelspan.com/voice-pay/mcp` | MCP 客户端使用的外部地址 |
 | `WS_SIGNAL_PORT` / `WS_SIGNAL_PUBLIC_HOST` | `18810` / — | 语音信令端口与对外地址 |
 | `CHATROOM_PORT` / `CHATROOM_PUBLIC_HOST` | `18811` / — | 群聊中继端口与对外地址 |
 | `SECUREDM_ICE_SERVERS` | — | WebRTC ICE/TURN 服务器（JSON 数组，格式同 `RTCPeerConnection` 的 `iceServers`）；未设时仅用 Google STUN。配置文件 `securedm_network.json` 里的 `ice_servers` 同效。
@@ -96,7 +96,7 @@ cargo run
 
 用户的钱包只在本机签署 EIP-712/EIP-3009 授权，不向 SecureDM 提供助记词或私钥。兑换码在 facilitator 结算回执核验后发放；订单号不是领取凭证，查询和领取还需要独立的订单访问密钥。访问密钥只在创建时返回，页面临时保存在当前标签页会话并允许复制备份。`/api/order/paid` 仅提交用户声明，不会触发发码；旧自动发码设置已停用。
 
-兼容 x402 的 MCP 客户端可连接 `https://www.babelspan.com/voice-pay/mcp`。工具按当前启用套餐生成 `purchase_voice_<套餐 ID>`；另提供套餐查询、订单状态和兑换码查询。普通 MCP 客户端若不支持 x402 payment metadata，不能完成购买。服务端不持有用户钱包密钥；应使用逐笔人工批准的钱包。MCP 服务经 loopback 内部 API 调用门户，部署时必须为两项服务配置同一个随机 `VOICE_X402_MCP_INTERNAL_TOKEN`，并由 Nginx 阻断外部访问 `/voice-pay/api/internal/x402-mcp/`。
+兼容 x402 的 MCP 客户端可连接 `https://dm.babelspan.com/voice-pay/mcp`。工具按当前启用套餐生成 `purchase_voice_<套餐 ID>`；另提供套餐查询、订单状态和兑换码查询。普通 MCP 客户端若不支持 x402 payment metadata，不能完成购买。服务端不持有用户钱包密钥；应使用逐笔人工批准的钱包。MCP 服务经 loopback 内部 API 调用门户，部署时必须为两项服务配置同一个随机 `VOICE_X402_MCP_INTERNAL_TOKEN`，并由 Nginx 阻断外部访问 `/voice-pay/api/internal/x402-mcp/`。
 
 语音时长按经过群成员状态与 Ed25519 签名校验的 `user_id` 归属，信令客户端提交的 `account` 不参与语音计费身份选择。服务端按连接计时，并在断线或切换房间时结算尚未到周期扣费点的尾段；额度耗尽后的只听宽限期不计费。
 

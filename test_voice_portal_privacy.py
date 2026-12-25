@@ -161,7 +161,7 @@ def test_x402_settlement_fulfills_once_and_rejects_replay():
 
         def requirements(self, price, url, package_id):
             assert price == "$0.01"
-            assert url.startswith("https://www.babelspan.com/voice-pay/api/topup/orders/")
+            assert url.startswith("https://dm.babelspan.com/voice-pay/api/topup/orders/")
             return Requirement(), object()
 
         def challenge(self, requirements, resource, error=None):
@@ -452,7 +452,7 @@ def test_testnet_guide_is_available_while_payments_are_disabled():
             assert "其他网络或币种" in guide_html
             assert "不能提现" in guide_html
             assert "让 Agent 协助购买" in guide_html
-            assert "https://www.babelspan.com/voice-pay/mcp" in guide_html
+            assert "https://dm.babelspan.com/voice-pay/mcp" in guide_html
             assert "0x656a52463576dA3A9C22947417b72FdEBD9c0dec" in guide_html
             assert "contribute@babelspan.com" not in guide_html
             for implementation_detail in (

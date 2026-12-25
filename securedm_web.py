@@ -4692,7 +4692,7 @@ def api_about() -> dict[str, Any]:
         "product": "密信",
         "version": _app_version(),
         "site": "https://dm.babelspan.com/",
-        "topup": "https://www.babelspan.com/voice-pay/",
+        "topup": "https://dm.babelspan.com/voice-pay/",
         "db_prefix": prefix,
         "data_root": data_root,
         "privacy": "会话与密钥只存在本机；网站不存你的会话明文。",
@@ -5450,12 +5450,24 @@ def api_wipe_local_db(confirm: str = "", purge: bool = False) -> dict[str, Any]:
     )
 
 
+def _agent_capabilities() -> dict[str, bool]:
+    """开放 API agent 能力真值。health 与 open-api 能力清单共用,避免两处漂移。"""
+    return {
+        "can_read_dm": True,
+        "can_send_dm": True,
+        "can_read_group_plaintext": True,
+        "can_files": bool(SECUREDM_ALLOW_FILES),
+        "can_call_signal": True,
+    }
+
+
 def api_health(minimal: bool = False) -> dict[str, Any]:
     rt = _rt()
     running = rt._thread is not None and rt._thread.is_alive()
     if minimal:
         # 未鉴权调用方只看到存活状态，不暴露 identity/端口/文件开关等配置
         return _ok({"service": "mixin", "product": "密信", "running": running})
+    caps = _agent_capabilities()
     return _ok({
         "service": "mixin",
         "product": "密信",
@@ -5465,8 +5477,9 @@ def api_health(minimal: bool = False) -> dict[str, Any]:
         "hosted": SECUREDM_HOSTED,
         "allow_files": SECUREDM_ALLOW_FILES,
         "max_upload_bytes": SECUREDM_MAX_UPLOAD_BYTES,
-        "agent_read_dm": True,
-        "agent_read_group_plaintext": False,
+        "open_api_enabled": open_api_enabled(),
+        "agent_read_dm": caps["can_read_dm"],
+        "agent_read_group_plaintext": caps["can_read_group_plaintext"],
         "voice_billing": vb.billing_enabled(),
     })
 
@@ -5670,11 +5683,7 @@ def api_open_api_catalog() -> dict[str, Any]:
             ),
         },
         "agent": {
-            "can_read_dm": True,
-            "can_send_dm": True,
-            "can_read_group_plaintext": True,
-            "can_files": bool(SECUREDM_ALLOW_FILES),
-            "can_call_signal": True,
+            **_agent_capabilities(),
             "note": (
                 "开关关闭时 /dm/open-api 与 /dm/rpc 返回 open_api_disabled。"
                 "开启且库解锁后,agent 经 RPC 可操作私信/群聊/文件/通话信令/安全设置。"
@@ -6743,12 +6752,13 @@ _PAGE = r"""<!DOCTYPE html>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>SecureDM · 加密私信</title>
 <style>
+  @font-face{font-family:"Noto Emoji";font-style:normal;font-weight:400;font-display:swap;src:url('/dm/assets/NotoEmoji-Regular.ttf') format('truetype')}
   /* 密信实用配色:青绿主操作 + 铜点缀 + 墨色结构 + 暖石色辅助(替冷雾蓝) */
   :root{--ink:#0f1a24;--copper:#c98a4b;--teal:#2f8f83;--mist:#9a8570;--mist-soft:#f2ebe3;--mist-line:#d4c5b0;--mist-ink:#4f4338;
     --bg:#f4efe6;--panel:#fbf8f1;--line:#d5cbb8;--txt:#1a2420;--dim:#6e7a72;
     --acc:var(--teal);--acc2:var(--copper);--soft:var(--mist-soft);--soft-line:var(--mist-line);--soft-ink:var(--mist-ink);
     --ok:#3fb27f;--warn:#e0a34a;--bad:#b23a30;--gold:var(--copper);--me:#2f8f83;
-    --font-ui:"Segoe UI","PingFang SC","Microsoft YaHei UI","Noto Sans SC",sans-serif;
+    --font-ui:"Segoe UI","Segoe UI Emoji","Apple Color Emoji","PingFang SC","Microsoft YaHei UI","Noto Emoji","Noto Sans SC",sans-serif;
     --font-brand:"Source Serif 4","Noto Serif SC",Georgia,"Songti SC",serif;
     --font-mono:ui-monospace,"Cascadia Mono","Cascadia Code",Consolas,"SF Mono",monospace}
   /* Split / Electron 同窗：与左栏 T3 共用 cool mist + teal（抹掉宣纸/铜 vs 深壳反差） */
@@ -6761,6 +6771,7 @@ _PAGE = r"""<!DOCTYPE html>
   html.prisir-shell header h1{color:var(--teal);letter-spacing:.04em}
   html.prisir-shell .citem .badge.g{background:rgba(47,143,131,.12);color:var(--teal);border-color:rgba(47,143,131,.22)}
   *{box-sizing:border-box}
+  button{font-family:inherit}
   body{margin:0;background:radial-gradient(900px 420px at 8% -8%,rgba(47,143,131,.11),transparent 55%),radial-gradient(720px 400px at 100% 0%,rgba(201,138,75,.12),transparent 52%),radial-gradient(640px 360px at 70% 100%,rgba(154,133,112,.10),transparent 50%),var(--bg) url('/dm/assets/guohua_bg_panel.png') center bottom/cover fixed no-repeat;color:var(--txt);font:15px/1.5 var(--font-ui);height:100vh;display:flex;flex-direction:column}
   .btn-soft{background:var(--soft)!important;color:var(--soft-ink)!important;border:1px solid var(--soft-line)!important}
   .btn-soft:hover{filter:brightness(.97)}
@@ -7058,7 +7069,7 @@ _PAGE = r"""<!DOCTYPE html>
       <span id="gvHeadPlanText">您的加密语音通信时长剩余：…</span>
       <input id="gvRedeemCode" type="text" placeholder="兑换码 VX-…" maxlength="40" autocomplete="off">
       <button type="button" onclick="gvRedeemCode()">兑换</button>
-      <button type="button" id="gvTopupBtn" onclick="openExternalUrl('https://www.babelspan.com/voice-pay/')" title="在系统浏览器打开充值页" style="color:var(--teal);border-color:rgba(47,143,131,.45)">充值</button>
+      <button type="button" id="gvTopupBtn" onclick="openExternalUrl('https://dm.babelspan.com/voice-pay/')" title="在系统浏览器打开充值页" style="color:var(--teal);border-color:rgba(47,143,131,.45)">充值</button>
     </div>
     <div id="taskRail" aria-label="活跃任务">
       <div class="tr-hd"><b>任务</b><span id="taskRailCount"></span>
@@ -7468,7 +7479,7 @@ _PAGE = r"""<!DOCTYPE html>
     <div><b style="color:var(--txt)">密信</b> <span id="aboutVer">…</span></div>
     <div style="margin-top:4px">会话与密钥只存在本机；网站不存你的会话明文。</div>
     <div style="margin-top:6px">官网：<a href="javascript:void(0)" onclick="openExternalUrl('https://dm.babelspan.com/')">https://dm.babelspan.com/</a></div>
-    <div>充值：<a href="javascript:void(0)" onclick="openExternalUrl('https://www.babelspan.com/voice-pay/')">https://www.babelspan.com/voice-pay/</a></div>
+    <div>充值：<a href="javascript:void(0)" onclick="openExternalUrl('https://dm.babelspan.com/voice-pay/')">https://dm.babelspan.com/voice-pay/</a></div>
     <div style="margin-top:6px;word-break:break-all">数据目录：<code id="aboutDataDir" style="color:var(--txt)">…</code></div>
   </div>
   <hr style="border:none;border-top:1px solid var(--line);margin:16px 0">
@@ -14210,6 +14221,7 @@ class DMHandler(BaseHTTPRequestHandler):
             return self._json({"ok": False, "error": "not found"}, 404)
         mime = ("image/png" if safe.endswith(".png") else
                 "image/x-icon" if safe.endswith(".ico") else
+                "font/ttf" if safe.endswith(".ttf") else
                 "text/css" if safe.endswith(".css") else "application/octet-stream")
         data = p.read_bytes()
         self.send_response(200)

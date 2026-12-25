@@ -272,12 +272,6 @@ fn find_backend_root() -> Option<PathBuf> {
             if dir.join("backend").join("securedm_web.py").is_file() {
                 return Some(dir.join("backend"));
             }
-            // cargo: .../securedm-shell/src-tauri/target/release → 上到仓库根目录
-            if dir.join("securedm-shell").join("src-tauri").is_dir()
-                && dir.join("securedm_web.py").is_file()
-            {
-                return Some(dir);
-            }
             cur = dir.parent().map(|p| p.to_path_buf());
         }
     }
@@ -369,7 +363,7 @@ fn apply_default_env() {
         ("VOICE_BILLING_ENABLED", "1"),
         ("VOICE_TRIAL_MINUTES", "120"),
         ("VOICE_BILLING_TICK_SEC", "60"),
-        ("VOICE_REDEEM_REMOTE_URL", "https://www.babelspan.com/voice-pay"),
+        ("VOICE_REDEEM_REMOTE_URL", "https://dm.babelspan.com/voice-pay"),
         ("VOICE_CAMPAIGN_END", "2026-12-31"),
     ];
     if std::env::var_os("CHATROOM_STATE").is_none() {
@@ -483,29 +477,32 @@ fn apply_default_env() {
         }
     }
     // AppImage 运行时会注入 PYTHONHOME=$APPDIR/usr，与自带独立 CPython 冲突，
-    // 使用随包 Python 时清除它（必要时也清掉 AppImage 的 pyshared 路径）。
-    if std::env::var_os("SECUREDM_PYTHON").is_none() {
-        if let Some(root) = find_backend_root() {
-            let pybin = root.join("runtime").join("python").join("bin");
-            if pybin.join("python3").is_file() || pybin.join("python3.13").is_file() {
-                std::env::remove_var("PYTHONHOME");
-                if let Ok(appdir) = std::env::var("APPDIR") {
-                    if let Ok(pp) = std::env::var("PYTHONPATH") {
-                        let app_pyshared = Path::new(&appdir).join("usr/share/pyshared");
-                        let cleaned: Vec<&str> = pp
-                            .split(':')
-                            .filter(|p| {
-                                !p.is_empty()
-                                    && Path::new(p) != app_pyshared.as_path()
-                                    && *p != "/usr/share/pyshared/"
-                                    && *p != "/usr/share/pyshared"
-                            })
-                            .collect();
-                        if cleaned.is_empty() {
-                            std::env::remove_var("PYTHONPATH");
-                        } else {
-                            std::env::set_var("PYTHONPATH", cleaned.join(":"));
-                        }
+    // 仅在实际选用随包 Python 时清除它（并清掉 AppImage 的 pyshared 路径）。
+    if let Some(root) = find_backend_root() {
+        let pybin = root.join("runtime").join("python").join("bin");
+        let using_bundled = std::fs::canonicalize(python_cmd())
+            .ok()
+            .zip(std::fs::canonicalize(&pybin).ok())
+            .map(|(py, bundled_bin)| py.parent() == Some(bundled_bin.as_path()))
+            .unwrap_or(false);
+        if using_bundled {
+            std::env::remove_var("PYTHONHOME");
+            if let Ok(appdir) = std::env::var("APPDIR") {
+                if let Ok(pp) = std::env::var("PYTHONPATH") {
+                    let app_pyshared = Path::new(&appdir).join("usr/share/pyshared");
+                    let cleaned: Vec<&str> = pp
+                        .split(':')
+                        .filter(|p| {
+                            !p.is_empty()
+                                && Path::new(p) != app_pyshared.as_path()
+                                && *p != "/usr/share/pyshared/"
+                                && *p != "/usr/share/pyshared"
+                        })
+                        .collect();
+                    if cleaned.is_empty() {
+                        std::env::remove_var("PYTHONPATH");
+                    } else {
+                        std::env::set_var("PYTHONPATH", cleaned.join(":"));
                     }
                 }
             }

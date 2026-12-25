@@ -52,6 +52,8 @@ if [[ -n "${SECUREDM_PYTHON:-}" ]]; then
   PY="${SECUREDM_PYTHON}"
 elif [[ -x "$ROOT/venv/bin/python" ]]; then
   PY="$ROOT/venv/bin/python"
+elif [[ -x "$ROOT/runtime/python/bin/python3.13" ]]; then
+  PY="$ROOT/runtime/python/bin/python3.13"
 elif [[ -x "$ROOT/runtime/python/bin/python3" ]]; then
   PY="$ROOT/runtime/python/bin/python3"
 elif [[ -x "$ROOT/runtime/python/python3" ]]; then

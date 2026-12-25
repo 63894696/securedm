@@ -14,11 +14,12 @@ OUT_DIR="$SCRIPT_DIR/src-tauri/resources/backend"
 PY_VER="3.13"
 PY_TARBALL="${SECUREDM_PYTHON_TARBALL:-$HOME/.cache/securedm/cpython-3.13.18+20261215-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz}"
 PY_URL="${SECUREDM_PYTHON_URL:-https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.13.18+20261215-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz}"
+PY_SHA256="${SECUREDM_PYTHON_SHA256:-ff74eb4cbfedf13968cb04545b4626bbcd1c05bf976f7dbaa625cb5143ef44b7}"
 
 # --- libsimplex source directory -------------------------------------------------
 LIBS_SRC="${SIMPLEX_LIBS_DIR:-}"
 if [[ -z "$LIBS_SRC" ]]; then
-  for cand in "$REPO_ROOT/libs/libs" "$REPO_ROOT/libs" "/home/debianuser/securedm/libs/libs"; do
+  for cand in "$REPO_ROOT/libs/libs" "$REPO_ROOT/libs"; do
     if [[ -f "$cand/libsimplex.so" ]]; then
       LIBS_SRC="$cand"
       break
@@ -33,13 +34,10 @@ fi
 # --- Python site-packages source (for packaged wheels only) ----------------------
 SITE_SRC="${SECUREDM_VENV_SITE:-}"
 if [[ -z "$SITE_SRC" ]]; then
-  for cand in "$REPO_ROOT/venv/lib/python$PY_VER/site-packages" \
-              "/home/debianuser/securedm/venv/lib/python$PY_VER/site-packages"; do
-    if [[ -d "$cand/cryptography" && -d "$cand/simplex_chat" ]]; then
-      SITE_SRC="$cand"
-      break
-    fi
-  done
+  cand="$REPO_ROOT/venv/lib/python$PY_VER/site-packages"
+  if [[ -d "$cand/cryptography" && -d "$cand/simplex_chat" ]]; then
+    SITE_SRC="$cand"
+  fi
 fi
 if [[ -z "$SITE_SRC" || ! -d "$SITE_SRC" ]]; then
   echo "ERROR: Python site-packages not found. Set SECUREDM_VENV_SITE to a site-packages dir with cryptography/simplex_chat/sqlcipher3/websockets/websocket." >&2
@@ -49,8 +47,12 @@ fi
 if [[ ! -f "$PY_TARBALL" ]]; then
   echo "Downloading standalone Python $PY_VER..."
   mkdir -p "$(dirname "$PY_TARBALL")"
-  curl -sSL --retry 3 -o "$PY_TARBALL.part" "$PY_URL"
+  curl -fsSL --retry 3 -o "$PY_TARBALL.part" "$PY_URL"
   mv "$PY_TARBALL.part" "$PY_TARBALL"
+fi
+if ! echo "$PY_SHA256  $PY_TARBALL" | sha256sum -c - >/dev/null 2>&1; then
+  echo "ERROR: sha256 mismatch for $PY_TARBALL (set SECUREDM_PYTHON_SHA256 to update)." >&2
+  exit 1
 fi
 
 echo "Staging into $OUT_DIR"
@@ -74,10 +76,9 @@ done
 rm -f "$PYDIR"/lib/python$PY_VER/lib-dynload/_tkinter*.so
 rm -rf "$PYDIR"/lib/python$PY_VER/config-*
 find "$PYDIR" -type d -name __pycache__ -prune -exec rm -rf {} +
-# Dereference python3 symlink so resource copy keeps a single runnable binary.
+# Keep only python3.13: the python3/python symlinks would become duplicate copies in resources.
 rm -f "$PYDIR/bin/python3" "$PYDIR/bin/python"
-cp "$PYDIR/bin/python3.13" "$PYDIR/bin/python3"
-chmod +x "$PYDIR/bin/python3" "$PYDIR/bin/python3.13"
+chmod +x "$PYDIR/bin/python3.13"
 
 # --- Python dependencies ---------------------------------------------------------
 for pkg in simplex_chat cryptography websockets websocket sqlcipher3 cffi pycparser; do
@@ -134,12 +135,12 @@ for lib in libcrypto.so.3 libgmp.so.10 libffi.so.8 libzstd.so.1 libz.so.1; do
   done
 done
 
-# --- sanity check (imports only; no libsimplex load) -----------------------------
-PYBIN="$OUT_DIR/runtime/python/bin/python3"
-env -i PATH=/usr/bin:/bin HOME=/tmp PYTHONNOUSERSITE=1 \
+# --- sanity check (imports + bundled libsimplex load; writes no bytecode) ---------
+PYBIN="$OUT_DIR/runtime/python/bin/python3.13"
+env -i PATH=/usr/bin:/bin HOME=/tmp PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 \
   PYTHONPATH="$OUT_DIR/vendor:$OUT_DIR" \
   "$PYBIN" -c "import ssl, sqlite3, ctypes, cryptography, websockets, websocket, sqlcipher3, simplex_chat; import securedm_web, ws_signal_server; print('staged imports ok')"
-env -i PATH=/usr/bin:/bin HOME=/tmp PYTHONNOUSERSITE=1 \
+env -i PATH=/usr/bin:/bin HOME=/tmp PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 \
   PYTHONPATH="$OUT_DIR/vendor:$OUT_DIR" SIMPLEX_LIBS_DIR="$OUT_DIR/libs" \
   "$PYBIN" -c "import ctypes, pathlib; ctypes.CDLL(str(pathlib.Path('$OUT_DIR/libs/libsimplex.so'))); print('staged libsimplex loads ok')"
 

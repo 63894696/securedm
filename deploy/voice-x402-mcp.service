@@ -12,7 +12,7 @@ EnvironmentFile=/etc/default/voice-code-portal
 Environment=VOICE_X402_MCP_HOST=127.0.0.1
 Environment=VOICE_X402_MCP_PORT=18822
 Environment=VOICE_X402_MCP_PORTAL_URL=http://127.0.0.1:18821
-Environment=VOICE_X402_MCP_PUBLIC_URL=https://www.babelspan.com/voice-pay/mcp
+Environment=VOICE_X402_MCP_PUBLIC_URL=https://dm.babelspan.com/voice-pay/mcp
 Environment=PYTHONDONTWRITEBYTECODE=1
 UMask=0077
 NoNewPrivileges=true

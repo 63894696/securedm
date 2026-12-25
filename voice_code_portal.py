@@ -411,7 +411,7 @@ def _x402_gateway() -> Any:
 def _x402_resource_url(order_id: str) -> str:
     origin = (
         os.environ.get("VOICE_X402_PUBLIC_ORIGIN", "").strip()
-        or "https://www.babelspan.com"
+        or "https://dm.babelspan.com"
     ).rstrip("/")
     base = os.environ.get("VOICE_PORTAL_PUBLIC_BASE", "/").strip() or "/"
     if not base.startswith("/"):

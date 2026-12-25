@@ -29,7 +29,7 @@ PORTAL_URL = os.environ.get(
     "VOICE_X402_MCP_PORTAL_URL", "http://127.0.0.1:18821"
 ).rstrip("/")
 PUBLIC_URL = os.environ.get(
-    "VOICE_X402_MCP_PUBLIC_URL", "https://www.babelspan.com/voice-pay/mcp"
+    "VOICE_X402_MCP_PUBLIC_URL", "https://dm.babelspan.com/voice-pay/mcp"
 ).strip()
 INTERNAL_TOKEN = os.environ.get("VOICE_X402_MCP_INTERNAL_TOKEN", "").strip()
 HOST = os.environ.get("VOICE_X402_MCP_HOST", "127.0.0.1")
@@ -259,7 +259,7 @@ def build_server() -> FastMCP:
             enable_dns_rebinding_protection=True,
             allowed_hosts=["127.0.0.1:*", "localhost:*", "[::1]:*"],
             allowed_origins=[
-                "https://www.babelspan.com",
+                "https://dm.babelspan.com",
                 "http://127.0.0.1:*",
                 "http://localhost:*",
             ],
