@@ -272,7 +272,7 @@ fn python_cmd() -> String {
             return p;
         }
     }
-    // 便携包：优先 <root>/runtime/python/pythonw.exe
+    // 便携包：优先 <root>/runtime/python/pythonw.exe (Windows) 或 python3/python (Linux/macOS)
     if let Some(root) = find_backend_root() {
         let bundled_w = root.join("runtime").join("python").join("pythonw.exe");
         if bundled_w.is_file() {
@@ -281,6 +281,19 @@ fn python_cmd() -> String {
         let bundled = root.join("runtime").join("python").join("python.exe");
         if bundled.is_file() {
             return bundled.to_string_lossy().into_owned();
+        }
+        let bundled_py3 = root.join("runtime").join("python").join("python3");
+        if bundled_py3.is_file() {
+            return bundled_py3.to_string_lossy().into_owned();
+        }
+        let bundled_py = root.join("runtime").join("python").join("python");
+        if bundled_py.is_file() {
+            return bundled_py.to_string_lossy().into_owned();
+        }
+        // 便携 venv（Linux/macOS 常见布局）
+        let venv_py = root.join("venv").join("bin").join("python");
+        if venv_py.is_file() {
+            return venv_py.to_string_lossy().into_owned();
         }
     }
     if cfg!(windows) {
@@ -385,7 +398,7 @@ fn apply_default_env() {
                 std::env::set_var("SIMPLEX_LIBS_DIR", bundled);
             }
         }
-        if std::env::var_os("SIMPLEX_LIBS_DIR").is_none() {
+        if std::env::var_os("SIMPLEX_LIBS_DIR").is_none() && cfg!(windows) {
             let win_libs = PathBuf::from(r"D:\Projects\RIVO\data\simplex-chat\v6.5.1\sqlite\libs");
             if win_libs.is_dir() {
                 std::env::set_var("SIMPLEX_LIBS_DIR", win_libs);
@@ -423,7 +436,8 @@ fn apply_default_env() {
         // DLL 搜索：把 libs 放进 PATH 前缀
         if let Ok(libs) = std::env::var("SIMPLEX_LIBS_DIR") {
             if let Ok(path) = std::env::var("PATH") {
-                std::env::set_var("PATH", format!("{libs};{path}"));
+                let sep = if cfg!(windows) { ";" } else { ":" };
+                std::env::set_var("PATH", format!("{libs}{sep}{path}"));
             } else {
                 std::env::set_var("PATH", libs);
             }
@@ -601,9 +615,14 @@ pub fn run() {
         )
     };
 
-    let data_dir = std::env::var("LOCALAPPDATA")
-        .or_else(|_| std::env::var("HOME"))
-        .map(PathBuf::from)
+    let data_base = if cfg!(windows) {
+        std::env::var("LOCALAPPDATA").map(PathBuf::from)
+    } else {
+        std::env::var("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .or_else(|_| std::env::var("HOME").map(|h| PathBuf::from(h).join(".local").join("share")))
+    };
+    let data_dir = data_base
         .unwrap_or_else(|_| PathBuf::from("."))
         .join("securedm-shell")
         .join(&instance);
