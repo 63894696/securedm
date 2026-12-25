@@ -1,0 +1,9 @@
+[Desktop Entry]
+Categories=Network;Chat;
+Comment=SecureDM 本地加密通信
+Exec={{exec}}
+StartupWMClass=securedm-shell
+Icon={{icon}}
+Name=密信
+Terminal=false
+Type=Application

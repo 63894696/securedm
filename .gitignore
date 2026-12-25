@@ -9,6 +9,8 @@ node_modules/
 # Rust / Tauri
 target/
 securedm-shell/src-tauri/target/
+securedm-shell/src-tauri/resources/
+securedm-shell/src-tauri/gen/schemas/linux-schema.json
 
 # 本机运行时数据
 data/

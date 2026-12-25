@@ -44,4 +44,20 @@ cd securedm-shell\src-tauri
 cargo tauri build
 ```
 
-产物需要本机 Python 与 libsimplex；也可把后端放进安装目录旁的 `backend/` 做便携分发。
+Linux deb / AppImage 自带后端运行时，构建前先准备资源（Python 独立运行时、
+`vendor/` 依赖、`libsimplex.so` 与后端脚本）：
+
+```bash
+./securedm-shell/stage-linux-backend.sh
+cd securedm-shell/src-tauri
+LINUXDEPLOY_EXCLUDED_LIBRARIES='libHS*;libsimplex.so' \
+  npx --yes @tauri-apps/cli@2 build --bundles deb,appimage
+```
+
+`LINUXDEPLOY_EXCLUDED_LIBRARIES` 让 AppImage 的 linuxdeploy 跳过后端已自带的
+Haskell / libsimplex 动态库，避免其按构建机 RUNPATH 解析依赖失败或重复部署。
+若 `/tmp` 空间较小，可加 `TMPDIR=/var/tmp`。
+
+可用环境变量指定来源：`SIMPLEX_LIBS_DIR`、`SECUREDM_VENV_SITE`、
+`SECUREDM_PYTHON_TARBALL`（默认缓存一套 python-build-standalone CPython 3.13）。
+产物安装到 `/usr/lib/securedm/backend`，启动时自动探测；依赖缺失时会弹出说明框。

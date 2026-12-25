@@ -21,6 +21,21 @@ if [[ -z "${SIMPLEX_LIBS_DIR:-}" ]]; then
 fi
 export SIMPLEX_LIBS_DIR
 
+# Python 依赖与本地后端模块
+if [[ -d "$ROOT/vendor" ]]; then
+  export PYTHONPATH="$ROOT/vendor:$ROOT${PYTHONPATH:+:$PYTHONPATH}"
+else
+  export PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}"
+fi
+export PYTHONNOUSERSITE=1
+
+if [[ -z "$SIMPLEX_LIBS_DIR" || ! -f "$SIMPLEX_LIBS_DIR/libsimplex.so" ]]; then
+  echo "错误：未找到 libsimplex.so。" >&2
+  echo "请设置 SIMPLEX_LIBS_DIR 指向包含 libsimplex.so 的目录（例如 $ROOT/libs）。" >&2
+  exit 1
+fi
+export LD_LIBRARY_PATH="$SIMPLEX_LIBS_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+
 # 本机监听：默认只回环。手机经 LAN 访问时才改为 0.0.0.0
 : "${DM_HOST:=127.0.0.1}"
 : "${DM_PORT:=18801}"
@@ -37,6 +52,8 @@ if [[ -n "${SECUREDM_PYTHON:-}" ]]; then
   PY="${SECUREDM_PYTHON}"
 elif [[ -x "$ROOT/venv/bin/python" ]]; then
   PY="$ROOT/venv/bin/python"
+elif [[ -x "$ROOT/runtime/python/bin/python3" ]]; then
+  PY="$ROOT/runtime/python/bin/python3"
 elif [[ -x "$ROOT/runtime/python/python3" ]]; then
   PY="$ROOT/runtime/python/python3"
 elif command -v python3 >/dev/null 2>&1; then
@@ -46,6 +63,14 @@ else
 fi
 
 cd "$ROOT"
+
+if ! "$PY" -c "import ssl, sqlite3, cryptography, websockets, websocket, sqlcipher3, simplex_chat" >/dev/null 2>&1; then
+  echo "错误：Python 后端依赖不完整（当前解释器: $PY）。" >&2
+  echo "请执行: $PY -m pip install -r requirements.txt；" >&2
+  echo "并确认 SIMPLEX_LIBS_DIR 正确、simplex_chat 已安装（随 libsimplex 提供）。" >&2
+  echo "也可设置 SECUREDM_PYTHON 指向含这些依赖的 Python 解释器。" >&2
+  exit 1
+fi
 
 mkdir -p "$(dirname "$DM_DB_PREFIX")" 2>/dev/null || true
 

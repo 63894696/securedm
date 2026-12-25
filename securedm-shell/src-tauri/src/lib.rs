@@ -242,6 +242,25 @@ fn find_backend_root() -> Option<PathBuf> {
         }
     }
 
+    // Linux deb / AppImage: resources live in <prefix>/usr/lib/securedm/backend.
+    let mut bundled: Vec<PathBuf> = Vec::new();
+    if let Ok(appdir) = std::env::var("APPDIR") {
+        bundled.push(PathBuf::from(appdir).join("usr/lib/securedm/backend"));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            bundled.push(dir.join("../lib/securedm/backend"));
+            // old bundle name compatibility
+            bundled.push(dir.join("../lib/密信/backend"));
+        }
+    }
+    bundled.push(PathBuf::from("/usr/lib/securedm/backend"));
+    for p in bundled {
+        if p.join("securedm_web.py").is_file() {
+            return Some(p.canonicalize().unwrap_or(p));
+        }
+    }
+
     if let Ok(exe) = std::env::current_exe() {
         let mut cur = exe.parent().map(|p| p.to_path_buf());
         for _ in 0..8 {
@@ -272,28 +291,24 @@ fn python_cmd() -> String {
             return p;
         }
     }
-    // 便携包：优先 <root>/runtime/python/pythonw.exe (Windows) 或 python3/python (Linux/macOS)
+    // 便携包：优先 <root>/runtime/python/bin/python3 (Linux standalone)
+    // 以及 Windows embeddable / 旧布局 python3、python。
     if let Some(root) = find_backend_root() {
-        let bundled_w = root.join("runtime").join("python").join("pythonw.exe");
-        if bundled_w.is_file() {
-            return bundled_w.to_string_lossy().into_owned();
-        }
-        let bundled = root.join("runtime").join("python").join("python.exe");
-        if bundled.is_file() {
-            return bundled.to_string_lossy().into_owned();
-        }
-        let bundled_py3 = root.join("runtime").join("python").join("python3");
-        if bundled_py3.is_file() {
-            return bundled_py3.to_string_lossy().into_owned();
-        }
-        let bundled_py = root.join("runtime").join("python").join("python");
-        if bundled_py.is_file() {
-            return bundled_py.to_string_lossy().into_owned();
-        }
-        // 便携 venv（Linux/macOS 常见布局）
-        let venv_py = root.join("venv").join("bin").join("python");
-        if venv_py.is_file() {
-            return venv_py.to_string_lossy().into_owned();
+        let py_root = root.join("runtime").join("python");
+        let cands = [
+            py_root.join("bin").join("python3"),
+            py_root.join("bin").join("python3.13"),
+            py_root.join("bin").join("python"),
+            py_root.join("pythonw.exe"),
+            py_root.join("python.exe"),
+            py_root.join("python3"),
+            py_root.join("python"),
+            root.join("venv").join("bin").join("python"),
+        ];
+        for c in cands {
+            if c.is_file() {
+                return c.to_string_lossy().into_owned();
+            }
         }
     }
     if cfg!(windows) {
@@ -439,9 +454,68 @@ fn apply_default_env() {
                 let sep = if cfg!(windows) { ";" } else { ":" };
                 std::env::set_var("PATH", format!("{libs}{sep}{path}"));
             } else {
-                std::env::set_var("PATH", libs);
+                std::env::set_var("PATH", libs.clone());
+            }
+            // Linux: libsimplex 的 GHC 库与运行库随包放在 libs/，用 LD_LIBRARY_PATH 兜底。
+            #[cfg(all(unix, not(target_os = "macos")))]
+            {
+                let prev = std::env::var("LD_LIBRARY_PATH").unwrap_or_default();
+                let val = if prev.is_empty() {
+                    libs.clone()
+                } else if prev.split(':').any(|p| p == libs) {
+                    prev
+                } else {
+                    format!("{libs}:{prev}")
+                };
+                std::env::set_var("LD_LIBRARY_PATH", val);
+            }
+            if let Some(pybin) = Path::new(&libs)
+                .parent()
+                .map(|r| r.join("runtime").join("python").join("bin"))
+            {
+                if pybin.is_dir() {
+                    if let Ok(path) = std::env::var("PATH") {
+                        let sep = if cfg!(windows) { ";" } else { ":" };
+                        std::env::set_var("PATH", format!("{}{sep}{path}", pybin.display()));
+                    }
+                }
             }
         }
+    }
+    // AppImage 运行时会注入 PYTHONHOME=$APPDIR/usr，与自带独立 CPython 冲突，
+    // 使用随包 Python 时清除它（必要时也清掉 AppImage 的 pyshared 路径）。
+    if std::env::var_os("SECUREDM_PYTHON").is_none() {
+        if let Some(root) = find_backend_root() {
+            let pybin = root.join("runtime").join("python").join("bin");
+            if pybin.join("python3").is_file() || pybin.join("python3.13").is_file() {
+                std::env::remove_var("PYTHONHOME");
+                if let Ok(appdir) = std::env::var("APPDIR") {
+                    if let Ok(pp) = std::env::var("PYTHONPATH") {
+                        let app_pyshared = Path::new(&appdir).join("usr/share/pyshared");
+                        let cleaned: Vec<&str> = pp
+                            .split(':')
+                            .filter(|p| {
+                                !p.is_empty()
+                                    && Path::new(p) != app_pyshared.as_path()
+                                    && *p != "/usr/share/pyshared/"
+                                    && *p != "/usr/share/pyshared"
+                            })
+                            .collect();
+                        if cleaned.is_empty() {
+                            std::env::remove_var("PYTHONPATH");
+                        } else {
+                            std::env::set_var("PYTHONPATH", cleaned.join(":"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if std::env::var_os("PYTHONNOUSERSITE").is_none() {
+        std::env::set_var("PYTHONNOUSERSITE", "1");
+    }
+    if std::env::var_os("PYTHONDONTWRITEBYTECODE").is_none() {
+        std::env::set_var("PYTHONDONTWRITEBYTECODE", "1");
     }
     let _ = ensure_local_token();
 }
@@ -514,6 +588,77 @@ fn ensure_chatroom(root: &Path) -> Result<Option<Child>, String> {
     Ok(Some(child))
 }
 
+/// 启动前检查后端文件与 Python 依赖；失败时给出可操作的说明。
+fn check_backend_deps(root: &Path) -> Result<(), String> {
+    let mut missing: Vec<String> = Vec::new();
+    for f in ["securedm_web.py", "ws_signal_server.py"] {
+        if !root.join(f).is_file() {
+            missing.push(f.to_string());
+        }
+    }
+    let libname = if cfg!(windows) {
+        "libsimplex.dll"
+    } else if cfg!(target_os = "macos") {
+        "libsimplex.dylib"
+    } else {
+        "libsimplex.so"
+    };
+    match std::env::var("SIMPLEX_LIBS_DIR") {
+        Ok(libs) => {
+            if !Path::new(&libs).join(libname).is_file() {
+                missing.push(format!("{libname} ({libs}/{libname})"));
+            }
+        }
+        Err(_) => missing.push(libname.to_string()),
+    }
+    if !missing.is_empty() {
+        return Err(format!(
+            "后端文件不完整，缺少: {}。\n\n请重新安装 SecureDM 安装包；从源码运行时请设置 SECUREDM_ROOT 指向源码目录，并设置 SIMPLEX_LIBS_DIR 指向含 libsimplex.so 的目录。",
+            missing.join(", ")
+        ));
+    }
+
+    let py = python_cmd();
+    let code = "import ssl, sqlite3, cryptography, websockets, websocket, sqlcipher3, simplex_chat";
+    match Command::new(&py)
+        .arg("-c")
+        .arg(code)
+        .current_dir(root)
+        .output()
+    {
+        Err(e) => Err(format!(
+            "无法运行 Python 解释器 {py}: {e}\n\nLinux 安装包应自带 Python 运行时。若从源码运行，请安装 Python 3，并执行: python3 -m pip install -r requirements.txt；也可设置 SECUREDM_PYTHON 指定解释器。"
+        )),
+        Ok(o) if !o.status.success() => {
+            let stderr = String::from_utf8_lossy(&o.stderr);
+            let tail: Vec<&str> = stderr.lines().rev().take(3).collect();
+            let tail = tail.into_iter().rev().collect::<Vec<_>>().join("\n");
+            Err(format!(
+                "Python 后端依赖不完整（{py} 无法导入依赖）。\n{tail}\n\n安装包可能损坏，请重新安装。从源码运行时请执行: python3 -m pip install -r requirements.txt，并设置 SIMPLEX_LIBS_DIR 指向含 libsimplex.so 的目录。"
+            ))
+        }
+        Ok(_) => Ok(()),
+    }
+}
+
+/// 启动失败时打印到 stderr，并在非探针模式下弹出原生说明框（不阻塞窗口创建）。
+fn show_backend_error(msg: &str) {
+    eprintln!("[securedm-shell][!] {msg}");
+    if std::env::var("SECUREDM_NO_DIALOG").is_ok() {
+        return;
+    }
+    let text = msg.to_string();
+    let _ = std::thread::Builder::new()
+        .name("securedm-dialog".into())
+        .spawn(move || {
+            let _ = rfd::MessageDialog::new()
+                .set_level(rfd::MessageLevel::Error)
+                .set_title("密信：后端无法启动")
+                .set_description(&text)
+                .show();
+        });
+}
+
 /// 若 18801 未监听则拉起 ws_signal + securedm_web；已监听则只补 ws_signal / chatroom。
 fn ensure_backend() -> Result<(), String> {
     apply_default_env();
@@ -522,7 +667,7 @@ fn ensure_backend() -> Result<(), String> {
 
     let root = find_backend_root()
         .ok_or_else(|| {
-            "找不到 securedm_web.py。请设置环境变量 SECUREDM_ROOT 指向 SecureDM 源码目录（或 backend 目录）。"
+            "找不到 securedm_web.py。\n\nLinux 安装包应自带后端资源目录；若从源码运行，请设置环境变量 SECUREDM_ROOT 指向 SecureDM 源码目录（或 backend 目录）。"
                 .to_string()
         })?;
 
@@ -544,9 +689,7 @@ fn ensure_backend() -> Result<(), String> {
 
     eprintln!("[securedm-shell] 拉起后端 root={}", root.display());
 
-    if !root.join("securedm_web.py").is_file() {
-        return Err(format!("缺少 securedm_web.py: {}", root.display()));
-    }
+    check_backend_deps(&root)?;
 
     let ws = ensure_ws_signal(&root)?;
     let chat = ensure_chatroom(&root)?;
@@ -588,7 +731,7 @@ pub fn run() {
 
     if !probe {
         if let Err(e) = ensure_backend() {
-            eprintln!("[securedm-shell][!] {e}");
+            show_backend_error(&e);
             // 仍打开窗口；页面可能 401/连不上，用户可见失败态。
         }
     }
